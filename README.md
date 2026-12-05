@@ -208,6 +208,15 @@ Button	SD pin 2 → EXIO4 (CH422G I2C expander)
 ## Speaker
 Passive piezo (LEDC tone)	SD pin 7 → GPIO13	native, PWM-capable
 
+## SD Card Pinout
+- Pin 8  — nothing
+- Pin 7  — Piezo +
+- Pin 6  — GND: encoder C, encoder button, piezo –
+- Pin 5  — Encoder B
+- Pin 4  — nothing
+- Pin 3  — Encoder A
+- Pin 2  — Encoder button
+- Pin 1  — nothing
 
 ## 📝 License
 
