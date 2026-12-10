@@ -85,6 +85,16 @@ substitutions:
   hvac_chiller: "sensor.hvac_supply_water_temperature"
   hvac_dehumidifier: "humidifier.dehumidifier"
   total_amps: "sensor.current_amps_2"
+  # Sleep screen gears (drawn as vector shapes at sleep time - no image files needed)
+  gear_module_min: "12"             # tooth size range in px (bigger = bigger, chunkier gears)
+  gear_module_max: "17"
+  gear_clock_clear: "430"           # gears never extend left of this x (keeps clear of the clock)
+  gear_speed_min: "0.05"            # rotation speed range, radians/second
+  gear_speed_max: "0.10"
+  # Light buttons: tap = main light, double-tap = brightness sidebar, hold = whole room
+  double_tap_ms: "250"              # double-tap window; a single tap acts this long after release
+  dimmer_timeout: "8s"              # brightness sidebar closes itself after this long untouched
+  gear_tick: "250ms"                # how often the gears step; raise to 1s if the display stutters
   climate_min_f: "65"               # setpoint limits (match the thermostat)
   climate_max_f: "80"
   # Weather
@@ -144,6 +154,9 @@ esphome:
           id: display_backlight
           brightness: !lambda "return id(display_brightness_level).state / 100.0f;"
       - lambda: |-
+          // double-tap window must match ${double_tap_ms} so the delayed single tap can be cancelled in time
+          for (lv_indev_t *d = lv_indev_get_next(nullptr); d != nullptr; d = lv_indev_get_next(d))
+            lv_indev_set_double_click_time(d, ${double_tap_ms});
           id(display_dimmed) = false;
           id(sleep_mode_active) = false;
           ESP_LOGI("startup", "Display backlight enabled on boot");
@@ -159,6 +172,33 @@ esp32:
   flash_size: 8MB
 logger:
   level: WARN
+api:
+  on_client_connected:
+    - if:
+        condition:
+          lambda: 'return (0 == client_info.find("Home Assistant "));'
+        then:
+          - lvgl.widget.show: lbl_hastatus
+  on_client_disconnected:
+    - if:
+        condition:
+          lambda: 'return (0 == client_info.find("Home Assistant "));'
+        then:
+          - lvgl.widget.hide: lbl_hastatus
+  services:
+    - service: notification_show
+      then:
+        - lambda: |-
+            lv_obj_set_hidden(id(dimmer_overlay), true);
+            lv_obj_set_hidden(id(cover_overlay), true);
+            lv_obj_set_hidden(id(fan_overlay), true);
+            id(dim_idx) = 0;
+            id(cover_idx) = 0;
+            id(fan_idx) = 0;
+            lv_obj_set_hidden(id(alert_overlay), false);
+            lv_obj_set_style_opa(id(footer_bar), LV_OPA_50, 0);
+        - light.turn_on: display_backlight
+        - lvgl.resume:
 safe_mode:
   boot_is_good_after: 120s
   num_attempts: 3
@@ -195,6 +235,54 @@ time:
               lv_label_set_text(id(lbl_date), date_buf);
               lv_label_set_text(id(lbl_sleep_time), time_buf);
 globals:
+  - id: g_ax
+    type: float
+    restore_value: no
+    initial_value: '0'
+  - id: g_ay
+    type: float
+    restore_value: no
+    initial_value: '0'
+  - id: g_bx
+    type: float
+    restore_value: no
+    initial_value: '0'
+  - id: g_by
+    type: float
+    restore_value: no
+    initial_value: '0'
+  - id: g_ratio
+    type: float
+    restore_value: no
+    initial_value: '0'
+  - id: g_ph_a
+    type: float
+    restore_value: no
+    initial_value: '0'
+  - id: g_ph_b
+    type: float
+    restore_value: no
+    initial_value: '0'
+  - id: g_w
+    type: float
+    restore_value: no
+    initial_value: '0'
+  - id: g_t0
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: dim_idx                    # light shown in the dimmer popup (0 = closed)
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: cover_idx                  # blind shown in the blind menu (0 = closed)
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: fan_idx                    # fan shown in the fan menu (0 = closed)
+    type: int
+    restore_value: no
+    initial_value: '0'
   - id: th_pending_sp              # setpoint just sent from this panel (NAN = none)
     type: float
     restore_value: no
@@ -274,18 +362,20 @@ switch:
     restore_mode: RESTORE_DEFAULT_OFF
     icon: "mdi:sleep"
     turn_on_action:
+      - script.execute: dimmer_close
+      - script.execute: gears_shuffle
       - lambda: |-
           ESP_LOGI("sleep", "Entering sleep mode - showing clock overlay");
           id(sleep_mode_active) = true;
-          lv_obj_clear_flag(id(sleep_clock_overlay), LV_OBJ_FLAG_HIDDEN);
-          lv_obj_add_flag(id(footer_bar), LV_OBJ_FLAG_HIDDEN);
+          lv_obj_set_hidden(id(sleep_clock_overlay), false);
+          lv_obj_set_hidden(id(footer_bar), true);
     turn_off_action:
       - lambda: |-
           ESP_LOGI("sleep", "Exiting sleep mode - hiding clock overlay");
           id(sleep_mode_active) = false;
           id(display_dimmed) = false;
-          lv_obj_add_flag(id(sleep_clock_overlay), LV_OBJ_FLAG_HIDDEN);
-          lv_obj_clear_flag(id(footer_bar), LV_OBJ_FLAG_HIDDEN);
+          lv_obj_set_hidden(id(sleep_clock_overlay), true);
+          lv_obj_set_hidden(id(footer_bar), false);
       - light.turn_on:
           id: display_backlight
           brightness: !lambda "return id(display_brightness_level).state / 100.0f;"
@@ -301,7 +391,13 @@ button:
             - rtttl.stop
       - rtttl.play: ${notification_chime}
       - lambda: |-
-          lv_obj_clear_flag(id(alert_overlay), LV_OBJ_FLAG_HIDDEN);
+          lv_obj_set_hidden(id(dimmer_overlay), true);
+          lv_obj_set_hidden(id(cover_overlay), true);
+          lv_obj_set_hidden(id(fan_overlay), true);
+          id(dim_idx) = 0;
+          id(cover_idx) = 0;
+          id(fan_idx) = 0;
+          lv_obj_set_hidden(id(alert_overlay), false);
           lv_obj_set_style_opa(id(footer_bar), LV_OPA_50, 0);
       - light.turn_on: display_backlight
       - lvgl.resume:
@@ -459,7 +555,11 @@ font:
       "\U000F040E", # play/pause
       "\U000F075D", # vol +
       "\U000F075E", # vol -
+      "\U000F1472", # fan-speed-1
       "\U000F1473", # fan-speed-2
+      "\U000F1474", # fan-speed-3
+      "\U000F081D", # fan-off
+      "\U000F04DB", # stop
       "\U000F1797", # ceiling-fan
       "\U000F070D", # robot-vacuum
       "\U000F0469", # router-wireless
@@ -561,6 +661,42 @@ binary_sensor:
           data:
             entity_id: ${media_player_entity}
   - platform: homeassistant
+    id: dim_on_01
+    entity_id: ${light_entity_01}
+    internal: true
+    on_state:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_on_02
+    entity_id: ${light_entity_02}
+    internal: true
+    on_state:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_on_03
+    entity_id: ${light_entity_03}
+    internal: true
+    on_state:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_on_04
+    entity_id: ${light_entity_04}
+    internal: true
+    on_state:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_on_05
+    entity_id: ${light_entity_05}
+    internal: true
+    on_state:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_on_06
+    entity_id: ${light_entity_06}
+    internal: true
+    on_state:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
     id: light_status_01
     entity_id: ${light_group_01}
     internal: true
@@ -572,7 +708,7 @@ binary_sensor:
               lv_label_set_text(id(lbl_light_icon_01), "\U000F0335");
               lv_obj_set_style_text_color(id(lbl_light_icon_01), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_light_01), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_light_01), LV_STATE_CHECKED);
               lv_label_set_text(id(lbl_light_icon_01), "\U000F0336");
               lv_obj_set_style_text_color(id(lbl_light_icon_01), lv_color_hex(0xFFFFFF), 0);
             }
@@ -588,7 +724,7 @@ binary_sensor:
               lv_label_set_text(id(lbl_light_icon_02), "\U000F0335");
               lv_obj_set_style_text_color(id(lbl_light_icon_02), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_light_02), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_light_02), LV_STATE_CHECKED);
               lv_label_set_text(id(lbl_light_icon_02), "\U000F0336");
               lv_obj_set_style_text_color(id(lbl_light_icon_02), lv_color_hex(0xFFFFFF), 0);
             }
@@ -604,7 +740,7 @@ binary_sensor:
               lv_label_set_text(id(lbl_light_icon_03), "\U000F0335");
               lv_obj_set_style_text_color(id(lbl_light_icon_03), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_light_03), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_light_03), LV_STATE_CHECKED);
               lv_label_set_text(id(lbl_light_icon_03), "\U000F0336");
               lv_obj_set_style_text_color(id(lbl_light_icon_03), lv_color_hex(0xFFFFFF), 0);
             }
@@ -620,7 +756,7 @@ binary_sensor:
               lv_label_set_text(id(lbl_light_icon_04), "\U000F0335");
               lv_obj_set_style_text_color(id(lbl_light_icon_04), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_light_04), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_light_04), LV_STATE_CHECKED);
               lv_label_set_text(id(lbl_light_icon_04), "\U000F0336");
               lv_obj_set_style_text_color(id(lbl_light_icon_04), lv_color_hex(0xFFFFFF), 0);
             }
@@ -636,7 +772,7 @@ binary_sensor:
               lv_label_set_text(id(lbl_light_icon_05), "\U000F0335");
               lv_obj_set_style_text_color(id(lbl_light_icon_05), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_light_05), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_light_05), LV_STATE_CHECKED);
               lv_label_set_text(id(lbl_light_icon_05), "\U000F0336");
               lv_obj_set_style_text_color(id(lbl_light_icon_05), lv_color_hex(0xFFFFFF), 0);
             }
@@ -652,7 +788,7 @@ binary_sensor:
               lv_label_set_text(id(lbl_light_icon_06), "\U000F0335");
               lv_obj_set_style_text_color(id(lbl_light_icon_06), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_light_06), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_light_06), LV_STATE_CHECKED);
               lv_label_set_text(id(lbl_light_icon_06), "\U000F0336");
               lv_obj_set_style_text_color(id(lbl_light_icon_06), lv_color_hex(0xFFFFFF), 0);
             }
@@ -667,7 +803,7 @@ binary_sensor:
               lv_obj_add_state(id(btn_hvac_fan), LV_STATE_CHECKED);
               lv_obj_set_style_text_color(id(lbl_hvac_fan_icon), lv_color_hex(0xFFFFFF), 0);
             } else {
-              lv_obj_clear_state(id(btn_hvac_fan), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_hvac_fan), LV_STATE_CHECKED);
               lv_obj_set_style_text_color(id(lbl_hvac_fan_icon), lv_color_hex(0x666666), 0);
             }
   - platform: homeassistant
@@ -681,7 +817,7 @@ binary_sensor:
               lv_obj_add_state(id(btn_auto_02), LV_STATE_CHECKED);
               lv_obj_set_style_text_color(id(lbl_auto_icon_02), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_auto_02), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_auto_02), LV_STATE_CHECKED);
               lv_obj_set_style_text_color(id(lbl_auto_icon_02), lv_color_hex(0xFFFFFF), 0);
             }
   # Quick button status for light (binary sensor)
@@ -691,6 +827,66 @@ binary_sensor:
     internal: true
 # ---- Text Sensors ----
 text_sensor:
+  - platform: homeassistant
+    id: cover_state_01
+    entity_id: ${cover_entity_01}
+    internal: true
+    on_value:
+      - script.execute: cover_refresh
+  - platform: homeassistant
+    id: cover_state_02
+    entity_id: ${cover_entity_02}
+    internal: true
+    on_value:
+      - script.execute: cover_refresh
+  - platform: homeassistant
+    id: cover_state_03
+    entity_id: ${cover_entity_03}
+    internal: true
+    on_value:
+      - script.execute: cover_refresh
+  - platform: homeassistant
+    id: dim_modes_01
+    entity_id: ${light_entity_01}
+    attribute: supported_color_modes
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_modes_02
+    entity_id: ${light_entity_02}
+    attribute: supported_color_modes
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_modes_03
+    entity_id: ${light_entity_03}
+    attribute: supported_color_modes
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_modes_04
+    entity_id: ${light_entity_04}
+    attribute: supported_color_modes
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_modes_05
+    entity_id: ${light_entity_05}
+    attribute: supported_color_modes
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_modes_06
+    entity_id: ${light_entity_06}
+    attribute: supported_color_modes
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
   - platform: homeassistant
     id: cover_status_01
     entity_id: ${cover_entity_01}
@@ -704,7 +900,7 @@ text_sensor:
               lv_label_set_text(id(lbl_cover_icon_01), "\U000F1011");
               lv_obj_set_style_text_color(id(lbl_cover_icon_01), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_cover_01), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_cover_01), LV_STATE_CHECKED);
               lv_label_set_text(id(lbl_cover_icon_01), "\U000F1A6C");
               lv_obj_set_style_text_color(id(lbl_cover_icon_01), lv_color_hex(0xFFFFFF), 0);
             }
@@ -721,7 +917,7 @@ text_sensor:
               lv_label_set_text(id(lbl_cover_icon_02), "\U000F1011");
               lv_obj_set_style_text_color(id(lbl_cover_icon_02), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_cover_02), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_cover_02), LV_STATE_CHECKED);
               lv_label_set_text(id(lbl_cover_icon_02), "\U000F1A6C");
               lv_obj_set_style_text_color(id(lbl_cover_icon_02), lv_color_hex(0xFFFFFF), 0);
             }
@@ -738,7 +934,7 @@ text_sensor:
               lv_label_set_text(id(lbl_cover_icon_03), "\U000F1011");
               lv_obj_set_style_text_color(id(lbl_cover_icon_03), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_cover_03), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_cover_03), LV_STATE_CHECKED);
               lv_label_set_text(id(lbl_cover_icon_03), "\U000F1A6C");
               lv_obj_set_style_text_color(id(lbl_cover_icon_03), lv_color_hex(0xFFFFFF), 0);
             }
@@ -754,7 +950,7 @@ text_sensor:
               lv_obj_add_state(id(btn_fan_01), LV_STATE_CHECKED);
               lv_obj_set_style_text_color(id(lbl_fan_icon_01), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_fan_01), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_fan_01), LV_STATE_CHECKED);
               lv_obj_set_style_text_color(id(lbl_fan_icon_01), lv_color_hex(0xFFFFFF), 0);
             }
   - platform: homeassistant
@@ -769,7 +965,7 @@ text_sensor:
               lv_obj_add_state(id(btn_fan_02), LV_STATE_CHECKED);
               lv_obj_set_style_text_color(id(lbl_fan_icon_02), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_fan_02), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_fan_02), LV_STATE_CHECKED);
               lv_obj_set_style_text_color(id(lbl_fan_icon_02), lv_color_hex(0xFFFFFF), 0);
             }
   - platform: homeassistant
@@ -784,7 +980,7 @@ text_sensor:
               lv_obj_add_state(id(btn_fan_03), LV_STATE_CHECKED);
               lv_obj_set_style_text_color(id(lbl_fan_icon_03), lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(id(btn_fan_03), LV_STATE_CHECKED);
+              lv_obj_remove_state(id(btn_fan_03), LV_STATE_CHECKED);
               lv_obj_set_style_text_color(id(lbl_fan_icon_03), lv_color_hex(0xFFFFFF), 0);
             }
   # Quick button status for cover (text sensor for state)
@@ -910,6 +1106,69 @@ text_sensor:
     attribute: isp_active
     internal: true
 sensor:
+  - platform: homeassistant
+    id: fan_pct_01
+    entity_id: ${fan_entity_01}
+    attribute: percentage
+    internal: true
+    on_value:
+      - script.execute: fan_refresh
+  - platform: homeassistant
+    id: fan_pct_02
+    entity_id: ${fan_entity_02}
+    attribute: percentage
+    internal: true
+    on_value:
+      - script.execute: fan_refresh
+  - platform: homeassistant
+    id: fan_pct_03
+    entity_id: ${fan_entity_03}
+    attribute: percentage
+    internal: true
+    on_value:
+      - script.execute: fan_refresh
+  - platform: homeassistant
+    id: dim_bri_01
+    entity_id: ${light_entity_01}
+    attribute: brightness
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_bri_02
+    entity_id: ${light_entity_02}
+    attribute: brightness
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_bri_03
+    entity_id: ${light_entity_03}
+    attribute: brightness
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_bri_04
+    entity_id: ${light_entity_04}
+    attribute: brightness
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_bri_05
+    entity_id: ${light_entity_05}
+    attribute: brightness
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: dim_bri_06
+    entity_id: ${light_entity_06}
+    attribute: brightness
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
   - platform: rotary_encoder
     id: volume_encoder
     name: "Volume Encoder"
@@ -1123,14 +1382,14 @@ lvgl:
           - if:
               condition:
                 lambda: |-
-                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
                   return dir == LV_DIR_LEFT;
               then:
                 - lvgl.page.next:
           - if:
               condition:
                 lambda: |-
-                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
                   return dir == LV_DIR_RIGHT;
               then:
                 - lvgl.page.previous:
@@ -1313,14 +1572,14 @@ lvgl:
           - if:
               condition:
                 lambda: |-
-                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
                   return dir == LV_DIR_LEFT;
               then:
                 - lvgl.page.next:
           - if:
               condition:
                 lambda: |-
-                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
                   return dir == LV_DIR_RIGHT;
               then:
                 - lvgl.page.previous:
@@ -1506,14 +1765,14 @@ lvgl:
           - if:
               condition:
                 lambda: |-
-                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
                   return dir == LV_DIR_LEFT;
               then:
                 - lvgl.page.next:
           - if:
               condition:
                 lambda: |-
-                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
                   return dir == LV_DIR_RIGHT;
               then:
                 - lvgl.page.previous:
@@ -1798,14 +2057,14 @@ lvgl:
           - if:
               condition:
                 lambda: |-
-                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
                   return dir == LV_DIR_LEFT;
               then:
                 - lvgl.page.next:
           - if:
               condition:
                 lambda: |-
-                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
                   return dir == LV_DIR_RIGHT;
               then:
                 - lvgl.page.previous:
@@ -1940,14 +2199,14 @@ lvgl:
           - if:
               condition:
                 lambda: |-
-                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
                   return dir == LV_DIR_LEFT;
               then:
                 - lvgl.page.next:
           - if:
               condition:
                 lambda: |-
-                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
                   return dir == LV_DIR_RIGHT;
               then:
                 - lvgl.page.previous:
@@ -2004,15 +2263,19 @@ lvgl:
                         text_font: mdi_42
                         align: center
                   on_short_click:
-                    - homeassistant.service:
-                        service: cover.toggle
-                        data:
-                          entity_id: ${cover_entity_01}
-                  on_long_press:
+                    - script.execute: cover_tap_01
+                  on_double_click:
+                    - script.stop: cover_tap_01
                     - homeassistant.service:
                         service: cover.stop_cover
                         data:
                           entity_id: ${cover_entity_01}
+                  on_triple_click:
+                    - script.stop: cover_tap_01
+                  on_long_press:
+                    - script.execute:
+                        id: cover_menu_open
+                        idx: 1
               - button:
                   checkable: true
                   id: btn_cover_02
@@ -2029,15 +2292,19 @@ lvgl:
                         text_font: mdi_42
                         align: center
                   on_short_click:
-                    - homeassistant.service:
-                        service: cover.toggle
-                        data:
-                          entity_id: ${cover_entity_02}
-                  on_long_press:
+                    - script.execute: cover_tap_02
+                  on_double_click:
+                    - script.stop: cover_tap_02
                     - homeassistant.service:
                         service: cover.stop_cover
                         data:
                           entity_id: ${cover_entity_02}
+                  on_triple_click:
+                    - script.stop: cover_tap_02
+                  on_long_press:
+                    - script.execute:
+                        id: cover_menu_open
+                        idx: 2
               - button:
                   checkable: true
                   id: btn_cover_03
@@ -2054,15 +2321,19 @@ lvgl:
                         text_font: mdi_42
                         align: center
                   on_short_click:
-                    - homeassistant.service:
-                        service: cover.toggle
-                        data:
-                          entity_id: ${cover_entity_03}
-                  on_long_press:
+                    - script.execute: cover_tap_03
+                  on_double_click:
+                    - script.stop: cover_tap_03
                     - homeassistant.service:
                         service: cover.stop_cover
                         data:
                           entity_id: ${cover_entity_03}
+                  on_triple_click:
+                    - script.stop: cover_tap_03
+                  on_long_press:
+                    - script.execute:
+                        id: cover_menu_open
+                        idx: 3
               - button:
                   checkable: true
                   id: btn_fan_01
@@ -2083,6 +2354,10 @@ lvgl:
                         service: fan.toggle
                         data:
                           entity_id: ${fan_entity_01}
+                  on_long_press:
+                    - script.execute:
+                        id: fan_menu_open
+                        idx: 1
               - button:
                   checkable: true
                   id: btn_fan_02
@@ -2103,6 +2378,10 @@ lvgl:
                         service: fan.toggle
                         data:
                           entity_id: ${fan_entity_02}
+                  on_long_press:
+                    - script.execute:
+                        id: fan_menu_open
+                        idx: 2
               - button:
                   checkable: true
                   id: btn_fan_03
@@ -2123,6 +2402,10 @@ lvgl:
                         service: fan.toggle
                         data:
                           entity_id: ${fan_entity_03}
+                  on_long_press:
+                    - script.execute:
+                        id: fan_menu_open
+                        idx: 3
         - obj:
             height: 54
     # Lights Page
@@ -2137,14 +2420,14 @@ lvgl:
           - if:
               condition:
                 lambda: |-
-                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
                   return dir == LV_DIR_LEFT;
               then:
                 - lvgl.page.next:
           - if:
               condition:
                 lambda: |-
-                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
+                  lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
                   return dir == LV_DIR_RIGHT;
               then:
                 - lvgl.page.previous:
@@ -2201,15 +2484,19 @@ lvgl:
                         text_font: mdi_42
                         align: center
                   on_short_click:
-                    - homeassistant.service:
-                        service: light.toggle
-                        data:
-                          entity_id: ${light_entity_01}
-                  on_long_press:
+                    - script.execute: light_tap_01
+                  on_double_click:
+                    - script.stop: light_tap_01
                     - homeassistant.service:
                         service: light.toggle
                         data:
                           entity_id: ${light_group_01}
+                  on_triple_click:
+                    - script.stop: light_tap_01
+                  on_long_press:
+                    - script.execute:
+                        id: dimmer_open
+                        idx: 1
               - button:
                   checkable: true
                   id: btn_light_02
@@ -2226,15 +2513,19 @@ lvgl:
                         text_font: mdi_42
                         align: center
                   on_short_click:
-                    - homeassistant.service:
-                        service: light.toggle
-                        data:
-                          entity_id: ${light_entity_02}
-                  on_long_press:
+                    - script.execute: light_tap_02
+                  on_double_click:
+                    - script.stop: light_tap_02
                     - homeassistant.service:
                         service: light.toggle
                         data:
                           entity_id: ${light_group_02}
+                  on_triple_click:
+                    - script.stop: light_tap_02
+                  on_long_press:
+                    - script.execute:
+                        id: dimmer_open
+                        idx: 2
               - button:
                   checkable: true
                   id: btn_light_03
@@ -2251,15 +2542,19 @@ lvgl:
                         text_font: mdi_42
                         align: center
                   on_short_click:
-                    - homeassistant.service:
-                        service: light.toggle
-                        data:
-                          entity_id: ${light_entity_03}
-                  on_long_press:
+                    - script.execute: light_tap_03
+                  on_double_click:
+                    - script.stop: light_tap_03
                     - homeassistant.service:
                         service: light.toggle
                         data:
                           entity_id: ${light_group_03}
+                  on_triple_click:
+                    - script.stop: light_tap_03
+                  on_long_press:
+                    - script.execute:
+                        id: dimmer_open
+                        idx: 3
               - button:
                   checkable: true
                   id: btn_light_04
@@ -2276,15 +2571,19 @@ lvgl:
                         text_font: mdi_42
                         align: center
                   on_short_click:
-                    - homeassistant.service:
-                        service: light.toggle
-                        data:
-                          entity_id: ${light_entity_04}
-                  on_long_press:
+                    - script.execute: light_tap_04
+                  on_double_click:
+                    - script.stop: light_tap_04
                     - homeassistant.service:
                         service: light.toggle
                         data:
                           entity_id: ${light_group_04}
+                  on_triple_click:
+                    - script.stop: light_tap_04
+                  on_long_press:
+                    - script.execute:
+                        id: dimmer_open
+                        idx: 4
               - button:
                   checkable: true
                   id: btn_light_05
@@ -2301,15 +2600,19 @@ lvgl:
                         text_font: mdi_42
                         align: center
                   on_short_click:
-                    - homeassistant.service:
-                        service: light.toggle
-                        data:
-                          entity_id: ${light_entity_05}
-                  on_long_press:
+                    - script.execute: light_tap_05
+                  on_double_click:
+                    - script.stop: light_tap_05
                     - homeassistant.service:
                         service: light.toggle
                         data:
                           entity_id: ${light_group_05}
+                  on_triple_click:
+                    - script.stop: light_tap_05
+                  on_long_press:
+                    - script.execute:
+                        id: dimmer_open
+                        idx: 5
               - button:
                   checkable: true
                   id: btn_light_06
@@ -2326,15 +2629,19 @@ lvgl:
                         text_font: mdi_42
                         align: center
                   on_short_click:
-                    - homeassistant.service:
-                        service: light.toggle
-                        data:
-                          entity_id: ${light_entity_06}
-                  on_long_press:
+                    - script.execute: light_tap_06
+                  on_double_click:
+                    - script.stop: light_tap_06
                     - homeassistant.service:
                         service: light.toggle
                         data:
                           entity_id: ${light_group_06}
+                  on_triple_click:
+                    - script.stop: light_tap_06
+                  on_long_press:
+                    - script.execute:
+                        id: dimmer_open
+                        idx: 6
         - obj:
             height: 54
   top_layer:
@@ -2417,7 +2724,7 @@ lvgl:
           outline_opa: TRANSP
           on_long_press:
             - lambda: |-
-                lv_obj_t* active = lv_scr_act();
+                lv_obj_t* active = lv_screen_active();
                 lv_obj_t* home = id(main_page)->obj;
                 if (active == home) {
                   ESP_LOGI("reboot", "Reboot requested via home page header");
@@ -2479,7 +2786,7 @@ lvgl:
                       shadow_opa: TRANSP
                       on_short_click:
                         - lambda: |-
-                            lv_obj_add_flag(id(alert_overlay), LV_OBJ_FLAG_HIDDEN);
+                            lv_obj_set_hidden(id(alert_overlay), true);
                             lv_obj_set_style_opa(id(footer_bar), LV_OPA_100, 0);
                       widgets:
                         - label:
@@ -2498,15 +2805,33 @@ lvgl:
           bg_opa: COVER
           hidden: true
           clickable: true
+          scrollable: false
           on_short_click:
             - switch.turn_off: display_sleep_mode
           widgets:
+            - canvas:
+                id: gear_a
+                x: 0
+                y: 0
+                width: 256
+                height: 256
+                transparent: true
+                clickable: false
+            - canvas:
+                id: gear_b
+                x: 0
+                y: 0
+                width: 256
+                height: 256
+                transparent: true
+                clickable: false
             - label:
                 id: lbl_sleep_time
                 text: "--:--"
                 text_font: roboto128
                 text_color: 0x666666
                 align: CENTER
+                x: -170
       # Footer with Quick Access Buttons
       - obj:
           id: footer_bar
@@ -2623,6 +2948,282 @@ lvgl:
                   - label:
                       text: "\U000F0142"
                       text_font: mdi_24
+      # ===== Light brightness sidebar (double-tap a dimmable light button) =====
+      - obj:
+          id: dimmer_overlay
+          x: 0
+          y: 0
+          width: 100%
+          height: 100%
+          bg_color: 0x000000
+          bg_opa: 40%
+          radius: 0
+          border_width: 0
+          pad_all: 0
+          hidden: true
+          clickable: true
+          scrollable: false
+          on_short_click:
+            - script.execute: dimmer_close
+          widgets:
+            - obj:
+                align: right_mid
+                width: 170
+                height: 100%
+                bg_color: 0x1A1A1A
+                bg_opa: COVER
+                radius: 0
+                border_color: 0x666666
+                border_width: 2
+                border_side: LEFT
+                pad_all: 0
+                clickable: true
+                scrollable: false
+                widgets:
+                  - label:
+                      id: dimmer_title
+                      text: "Light"
+                      text_font: roboto24
+                      text_color: 0xCCCCCC
+                      text_align: CENTER
+                      long_mode: DOT
+                      width: 150
+                      align: top_mid
+                      y: 16
+                  - label:
+                      id: dimmer_value
+                      text: "--"
+                      text_font: roboto36
+                      text_color: 0xFFFFFF
+                      align: top_mid
+                      y: 52
+                  - slider:
+                      id: dimmer_slider
+                      align: top_mid
+                      y: 110
+                      width: 56
+                      height: 330
+                      min_value: 1
+                      max_value: 100
+                      value: 1
+                      bg_color: 0x333333
+                      indicator:
+                        bg_color: 0xCC9900
+                      knob:
+                        bg_color: 0xFFFFFF
+                        pad_all: 10
+                      on_value:
+                        - lvgl.label.update:
+                            id: dimmer_value
+                            text: !lambda 'return to_string((int) x) + "%";'
+                        - script.execute: dimmer_autoclose
+                      on_release:
+                        - script.execute:
+                            id: dimmer_set
+                            pct: !lambda 'return lv_slider_get_value(id(dimmer_slider));'
+                        - script.execute: dimmer_autoclose
+      # ===== Blind and fan edge menus (hold the button) =====
+      - obj:
+          id: cover_overlay
+          x: 0
+          y: 0
+          width: 100%
+          height: 100%
+          bg_color: 0x000000
+          bg_opa: 40%
+          radius: 0
+          border_width: 0
+          pad_all: 0
+          hidden: true
+          clickable: true
+          scrollable: false
+          on_short_click:
+            - script.execute: cover_menu_close
+          widgets:
+            - obj:
+                align: right_mid
+                width: 170
+                height: 100%
+                bg_color: 0x1A1A1A
+                bg_opa: COVER
+                radius: 0
+                border_color: 0x666666
+                border_width: 2
+                border_side: LEFT
+                pad_all: 0
+                clickable: true
+                scrollable: false
+                widgets:
+                  - label:
+                      id: cover_title
+                      text: "--"
+                      text_font: roboto24
+                      text_color: 0xCCCCCC
+                      text_align: CENTER
+                      long_mode: DOT
+                      width: 150
+                      align: top_mid
+                      y: 16
+                  - button:
+                      id: cover_btn_open
+                      align: top_mid
+                      y: 70
+                      width: 140
+                      height: 95
+                      on_short_click:
+                        - script.execute:
+                            id: cover_cmd
+                            cmd: 0
+                      widgets:
+                        - label:
+                            id: cover_ico_open
+                            text: "\U000F1011"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
+                            align: center
+                  - button:
+                      id: cover_btn_stop
+                      align: top_mid
+                      y: 180
+                      width: 140
+                      height: 95
+                      on_short_click:
+                        - script.execute:
+                            id: cover_cmd
+                            cmd: 1
+                      widgets:
+                        - label:
+                            id: cover_ico_stop
+                            text: "\U000F04DB"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
+                            align: center
+                  - button:
+                      id: cover_btn_close
+                      align: top_mid
+                      y: 290
+                      width: 140
+                      height: 95
+                      on_short_click:
+                        - script.execute:
+                            id: cover_cmd
+                            cmd: 2
+                      widgets:
+                        - label:
+                            id: cover_ico_close
+                            text: "\U000F1A6C"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
+                            align: center
+      - obj:
+          id: fan_overlay
+          x: 0
+          y: 0
+          width: 100%
+          height: 100%
+          bg_color: 0x000000
+          bg_opa: 40%
+          radius: 0
+          border_width: 0
+          pad_all: 0
+          hidden: true
+          clickable: true
+          scrollable: false
+          on_short_click:
+            - script.execute: fan_menu_close
+          widgets:
+            - obj:
+                align: right_mid
+                width: 170
+                height: 100%
+                bg_color: 0x1A1A1A
+                bg_opa: COVER
+                radius: 0
+                border_color: 0x666666
+                border_width: 2
+                border_side: LEFT
+                pad_all: 0
+                clickable: true
+                scrollable: false
+                widgets:
+                  - label:
+                      id: fan_title
+                      text: "--"
+                      text_font: roboto24
+                      text_color: 0xCCCCCC
+                      text_align: CENTER
+                      long_mode: DOT
+                      width: 150
+                      align: top_mid
+                      y: 16
+                  - button:
+                      id: fan_btn_high
+                      align: top_mid
+                      y: 58
+                      width: 140
+                      height: 82
+                      on_short_click:
+                        - script.execute:
+                            id: fan_cmd
+                            pct: 100
+                      widgets:
+                        - label:
+                            id: fan_ico_high
+                            text: "\U000F1474"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
+                            align: center
+                  - button:
+                      id: fan_btn_med
+                      align: top_mid
+                      y: 152
+                      width: 140
+                      height: 82
+                      on_short_click:
+                        - script.execute:
+                            id: fan_cmd
+                            pct: 66
+                      widgets:
+                        - label:
+                            id: fan_ico_med
+                            text: "\U000F1473"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
+                            align: center
+                  - button:
+                      id: fan_btn_low
+                      align: top_mid
+                      y: 246
+                      width: 140
+                      height: 82
+                      on_short_click:
+                        - script.execute:
+                            id: fan_cmd
+                            pct: 33
+                      widgets:
+                        - label:
+                            id: fan_ico_low
+                            text: "\U000F1472"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
+                            align: center
+                  - button:
+                      id: fan_btn_off
+                      align: top_mid
+                      y: 340
+                      width: 140
+                      height: 82
+                      on_short_click:
+                        - script.execute:
+                            id: fan_cmd
+                            pct: 0
+                      widgets:
+                        - label:
+                            id: fan_ico_off
+                            text: "\U000F081D"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
+                            align: center
       # Boot Screen (MUST BE LAST)
       - obj:
           id: boot_screen
@@ -2642,8 +3243,400 @@ lvgl:
           on_press:
             - lvgl.widget.hide: boot_screen
 script:
-  # Thermostat -/+ : step the setpoint one whole degree. Taps stack (each
-  # starts from the last value sent, not from HA's possibly stale echo).
+  # Sleep screen gears: pick new gear sizes, tooth counts, position, mesh angle and colour every time the panel
+  # goes to sleep, and draw them as vector shapes into two canvases.
+  - id: gears_shuffle
+    mode: restart
+    then:
+      - lambda: |-
+          auto rnd = [](float lo, float hi) { return lo + (hi - lo) * ((float) random_uint32() / 4294967296.0f); };
+          auto hsl = [](float h, float sat, float l) -> uint32_t {
+            float c = (1.0f - fabsf(2.0f * l - 1.0f)) * sat;
+            float hp = h / 60.0f;
+            float x = c * (1.0f - fabsf(fmodf(hp, 2.0f) - 1.0f));
+            float r = 0, g = 0, b = 0;
+            switch (((int) hp) % 6) {
+              case 0: r = c; g = x; break;
+              case 1: r = x; g = c; break;
+              case 2: g = c; b = x; break;
+              case 3: g = x; b = c; break;
+              case 4: r = x; b = c; break;
+              default: r = c; b = x; break;
+            }
+            float m = l - c / 2.0f;
+            auto q = [&](float v) { return (uint32_t) lroundf((v + m) * 255.0f); };
+            return (q(r) << 16) | (q(g) << 8) | q(b);
+          };
+          // Draws one chunky gear (teeth, ring, recessed face, hub, rivets) into a 256x256 canvas, centred.
+          auto draw_gear = [](lv_obj_t *cv, int n, float m, uint32_t c_body, uint32_t c_edge, uint32_t c_face, uint32_t c_riv) {
+            const float C = 128.0f, TAU = 6.2831853f;
+            const float r = m * n / 2.0f, step = TAU / n;
+            lv_canvas_fill_bg(cv, lv_color_hex(0), LV_OPA_TRANSP);
+            lv_layer_t layer;
+            lv_canvas_init_layer(cv, &layer);
+            auto tri = [&](float x1, float y1, float x2, float y2, float x3, float y3, uint32_t col) {
+              lv_draw_triangle_dsc_t d;
+              lv_draw_triangle_dsc_init(&d);
+              d.color = lv_color_hex(col);
+              d.opa = LV_OPA_COVER;
+              d.p[0].x = (lv_value_precise_t) lroundf(x1); d.p[0].y = (lv_value_precise_t) lroundf(y1);
+              d.p[1].x = (lv_value_precise_t) lroundf(x2); d.p[1].y = (lv_value_precise_t) lroundf(y2);
+              d.p[2].x = (lv_value_precise_t) lroundf(x3); d.p[2].y = (lv_value_precise_t) lroundf(y3);
+              lv_draw_triangle(&layer, &d);
+            };
+            auto disc = [&](float cx, float cy, float rad, uint32_t fill, uint32_t border, int bw) {
+              lv_draw_rect_dsc_t d;
+              lv_draw_rect_dsc_init(&d);
+              d.radius = LV_RADIUS_CIRCLE;
+              d.bg_color = lv_color_hex(fill);
+              d.bg_opa = LV_OPA_COVER;
+              d.border_width = bw;
+              d.border_color = lv_color_hex(border);
+              d.border_opa = bw ? LV_OPA_COVER : LV_OPA_TRANSP;
+              lv_area_t a;
+              a.x1 = (int32_t) lroundf(cx - rad); a.y1 = (int32_t) lroundf(cy - rad);
+              a.x2 = (int32_t) lroundf(cx + rad) - 1; a.y2 = (int32_t) lroundf(cy + rad) - 1;
+              lv_draw_rect(&layer, &d, &a);
+            };
+            auto silhouette = [&](float k, uint32_t col) {
+              float rt = (r + 0.6f * m) * k, rr = (r - 0.9f * m) * k, rb = rr - 2.0f;
+              disc(C, C, rr, col, col, 0);
+              for (int i = 0; i < n; i++) {
+                float a = i * step;
+                float x0 = C + rb * cosf(a - 0.24f * step), y0 = C + rb * sinf(a - 0.24f * step);
+                float x1 = C + rt * cosf(a - 0.18f * step), y1 = C + rt * sinf(a - 0.18f * step);
+                float x2 = C + rt * cosf(a + 0.18f * step), y2 = C + rt * sinf(a + 0.18f * step);
+                float x3 = C + rb * cosf(a + 0.24f * step), y3 = C + rb * sinf(a + 0.24f * step);
+                tri(x0, y0, x1, y1, x2, y2, col);
+                tri(x0, y0, x2, y2, x3, y3, col);
+                tri(x0, y0, x1, y1, x3, y3, col);   // extra two cover the seams of the first pair
+                tri(x1, y1, x2, y2, x3, y3, col);
+              }
+            };
+            silhouette(1.025f, c_edge);
+            silhouette(1.0f, c_body);
+            disc(C, C, 0.70f * r, c_face, c_edge, 2);
+            disc(C, C, 0.20f * r, c_body, c_edge, 2);
+            float q = fmaxf(3.0f, 0.035f * r);
+            for (int i = 0; i < 4; i++) {
+              float a = TAU / 8.0f + i * TAU / 4.0f;
+              disc(C + 0.5f * r * cosf(a), C + 0.5f * r * sinf(a), q, c_riv, c_riv, 0);
+            }
+            lv_canvas_finish_layer(cv, &layer);
+          };
+          const float TAU = 6.2831853f;
+          int nA = 10 + (int) (random_uint32() % 4), nB = 8 + (int) (random_uint32() % 6);
+          float m = rnd(${gear_module_min}, ${gear_module_max});
+          float ax = 620, ay = 170, bx = 620, by = 346, th = TAU / 4, rA = 0, rB = 0;
+          bool ok = false;
+          for (int i = 0; i < 400 && !ok; i++) {
+            if (i > 0 && i % 100 == 0) m *= 0.92f;
+            rA = m * nA / 2.0f; rB = m * nB / 2.0f;
+            float tA = (rA + 0.6f * m) * 1.025f + 2.0f, tB = (rB + 0.6f * m) * 1.025f + 2.0f;
+            float x = rnd(500, 740), y = rnd(110, 370), t = rnd(0, TAU);
+            float x2 = x + (rA + rB) * cosf(t), y2 = y + (rA + rB) * sinf(t);
+            ok = (x - tA >= ${gear_clock_clear}) && (x2 - tB >= ${gear_clock_clear}) && x2 <= 860 && y2 >= -40 && y2 <= 520;
+            if (ok) { ax = x; ay = y; bx = x2; by = y2; th = t; }
+          }
+          if (!ok) { rA = m * nA / 2.0f; rB = m * nB / 2.0f; ax = 620; ay = 170; th = TAU / 4; bx = ax; by = ay + rA + rB; }
+          const float stepA = TAU / nA, stepB = TAU / nB;
+          float phA = rnd(0, TAU);
+          float fA = fmodf(fmodf(th - phA, stepA) + stepA, stepA) / stepA;
+          float fB = fmodf(0.5f - fA + 1.0f, 1.0f);
+          float phB = th + TAU / 2.0f - fB * stepB;
+          id(g_ax) = ax; id(g_ay) = ay; id(g_bx) = bx; id(g_by) = by; id(g_ratio) = (float) nA / (float) nB;
+          id(g_ph_a) = phA; id(g_ph_b) = phB;
+          id(g_w) = (random_uint32() & 1 ? 1.0f : -1.0f) * rnd(${gear_speed_min}, ${gear_speed_max});
+          id(g_t0) = millis();
+          float h = rnd(0, 360), sat = rnd(0.14f, 0.26f);
+          uint32_t c_bg = hsl(h, sat, 0.08f), c_body = hsl(h, sat, 0.16f), c_face = hsl(h, sat, 0.095f);
+          uint32_t c_edge = hsl(h, sat, 0.23f), c_riv = hsl(h, sat, 0.26f), c_txt = hsl(h, fmaxf(0.10f, sat - 0.08f), 0.48f);
+          lv_obj_set_style_bg_color(id(sleep_clock_overlay), lv_color_hex(c_bg), 0);
+          lv_obj_set_style_text_color(id(lbl_sleep_time), lv_color_hex(c_txt), 0);
+          draw_gear(id(gear_a), nA, m, c_body, c_edge, c_face, c_riv);
+          draw_gear(id(gear_b), nB, m, c_body, c_edge, c_face, c_riv);
+          lv_obj_set_pos(id(gear_a), (int32_t) lroundf(ax - 128.0f), (int32_t) lroundf(ay - 128.0f));
+          lv_obj_set_pos(id(gear_b), (int32_t) lroundf(bx - 128.0f), (int32_t) lroundf(by - 128.0f));
+          lv_image_set_pivot(id(gear_a), 128, 128);
+          lv_image_set_pivot(id(gear_b), 128, 128);
+      - script.execute: gears_tick
+  # Runs every ${gear_tick} while asleep: turns the gears (they stay meshed).
+  - id: gears_tick
+    mode: single
+    then:
+      - lambda: |-
+          if (id(g_ratio) <= 0.0f) return;
+          const float PI_F = 3.1415927f;
+          float t = (millis() - id(g_t0)) / 1000.0f;
+          float a = id(g_ph_a) + id(g_w) * t;
+          float b = id(g_ph_b) - id(g_ratio) * (a - id(g_ph_a));
+          auto deg10 = [&](float r) { int d = (int) lroundf(r * 1800.0f / PI_F) % 3600; return d < 0 ? d + 3600 : d; };
+          lv_image_set_rotation(id(gear_a), deg10(a));
+          lv_image_set_rotation(id(gear_b), deg10(b));
+  - id: cover_tap_01
+    mode: restart
+    then:
+      - delay: ${double_tap_ms}ms
+      - homeassistant.service:
+          service: cover.toggle
+          data:
+            entity_id: ${cover_entity_01}
+  - id: cover_tap_02
+    mode: restart
+    then:
+      - delay: ${double_tap_ms}ms
+      - homeassistant.service:
+          service: cover.toggle
+          data:
+            entity_id: ${cover_entity_02}
+  - id: cover_tap_03
+    mode: restart
+    then:
+      - delay: ${double_tap_ms}ms
+      - homeassistant.service:
+          service: cover.toggle
+          data:
+            entity_id: ${cover_entity_03}
+  - id: cover_menu_open
+    parameters:
+      idx: int
+    then:
+      - lambda: |-
+          id(cover_idx) = idx;
+          const char *names[] = {"${cover_name_01}", "${cover_name_02}", "${cover_name_03}"};
+          if (idx >= 1 && idx <= 3) lv_label_set_text(id(cover_title), names[idx - 1]);
+      - script.execute: cover_refresh
+      - lvgl.widget.show: cover_overlay
+      - script.execute: cover_autoclose
+  - id: cover_refresh
+    mode: restart
+    then:
+      - lambda: |-
+          int i = id(cover_idx) - 1;
+          if (i < 0 || i > 2) return;
+          std::string st[] = {id(cover_state_01).state, id(cover_state_02).state, id(cover_state_03).state};
+          lv_color_t on = lv_color_hex(0xCC9900), off = lv_color_hex(0xFFFFFF);
+          lv_obj_set_style_text_color(id(cover_ico_open), (st[i] == "open" || st[i] == "opening") ? on : off, 0);
+          lv_obj_set_style_text_color(id(cover_ico_close), (st[i] == "closed" || st[i] == "closing") ? on : off, 0);
+          lv_obj_set_style_text_color(id(cover_ico_stop), off, 0);
+  - id: cover_menu_close
+    then:
+      - script.stop: cover_autoclose
+      - lambda: 'id(cover_idx) = 0;'
+      - lvgl.widget.hide: cover_overlay
+  - id: cover_autoclose
+    mode: restart
+    then:
+      - delay: ${dimmer_timeout}
+      - script.execute: cover_menu_close
+  - id: cover_cmd
+    parameters:
+      cmd: int
+    then:
+      - script.execute: cover_autoclose
+      - if:
+          condition:
+            lambda: 'return id(cover_idx) >= 1 && id(cover_idx) <= 3 && cmd == 0;'
+          then:
+            - homeassistant.service:
+                service: cover.open_cover
+                data:
+                  entity_id: !lambda |-
+                    static const char *e[] = {"${cover_entity_01}", "${cover_entity_02}", "${cover_entity_03}"};
+                    return std::string(e[id(cover_idx) - 1]);
+      - if:
+          condition:
+            lambda: 'return id(cover_idx) >= 1 && id(cover_idx) <= 3 && cmd == 1;'
+          then:
+            - homeassistant.service:
+                service: cover.stop_cover
+                data:
+                  entity_id: !lambda |-
+                    static const char *e[] = {"${cover_entity_01}", "${cover_entity_02}", "${cover_entity_03}"};
+                    return std::string(e[id(cover_idx) - 1]);
+      - if:
+          condition:
+            lambda: 'return id(cover_idx) >= 1 && id(cover_idx) <= 3 && cmd == 2;'
+          then:
+            - homeassistant.service:
+                service: cover.close_cover
+                data:
+                  entity_id: !lambda |-
+                    static const char *e[] = {"${cover_entity_01}", "${cover_entity_02}", "${cover_entity_03}"};
+                    return std::string(e[id(cover_idx) - 1]);
+  - id: fan_menu_open
+    parameters:
+      idx: int
+    then:
+      - lambda: |-
+          id(fan_idx) = idx;
+          const char *names[] = {"${fan_name_01}", "${fan_name_02}", "${fan_name_03}"};
+          if (idx >= 1 && idx <= 3) lv_label_set_text(id(fan_title), names[idx - 1]);
+      - script.execute: fan_refresh
+      - lvgl.widget.show: fan_overlay
+      - script.execute: fan_autoclose
+  - id: fan_menu_close
+    then:
+      - script.stop: fan_autoclose
+      - lambda: 'id(fan_idx) = 0;'
+      - lvgl.widget.hide: fan_overlay
+  - id: fan_autoclose
+    mode: restart
+    then:
+      - delay: ${dimmer_timeout}
+      - script.execute: fan_menu_close
+  - id: fan_refresh
+    mode: restart
+    then:
+      - lambda: |-
+          int i = id(fan_idx) - 1;
+          if (i < 0 || i > 2) return;
+          float pcts[] = {id(fan_pct_01).state, id(fan_pct_02).state, id(fan_pct_03).state};
+          float p = std::isnan(pcts[i]) ? 0.0f : pcts[i];
+          lv_color_t on = lv_color_hex(0xCC9900), off = lv_color_hex(0xFFFFFF);
+          lv_obj_set_style_text_color(id(fan_ico_low), (p > 0 && p <= 34) ? on : off, 0);
+          lv_obj_set_style_text_color(id(fan_ico_med), (p > 34 && p <= 67) ? on : off, 0);
+          lv_obj_set_style_text_color(id(fan_ico_high), (p > 67) ? on : off, 0);
+          lv_obj_set_style_text_color(id(fan_ico_off), (p <= 0) ? on : off, 0);
+  - id: fan_cmd
+    parameters:
+      pct: int
+    then:
+      - script.execute: fan_autoclose
+      - if:
+          condition:
+            lambda: 'return id(fan_idx) >= 1 && id(fan_idx) <= 3 && pct == 0;'
+          then:
+            - homeassistant.service:
+                service: fan.turn_off
+                data:
+                  entity_id: !lambda |-
+                    static const char *e[] = {"${fan_entity_01}", "${fan_entity_02}", "${fan_entity_03}"};
+                    return std::string(e[id(fan_idx) - 1]);
+      - if:
+          condition:
+            lambda: 'return id(fan_idx) >= 1 && id(fan_idx) <= 3 && pct > 0;'
+          then:
+            - homeassistant.service:
+                service: fan.set_percentage
+                data:
+                  entity_id: !lambda |-
+                    static const char *e[] = {"${fan_entity_01}", "${fan_entity_02}", "${fan_entity_03}"};
+                    return std::string(e[id(fan_idx) - 1]);
+                  percentage: !lambda 'return to_string(pct);'
+  # ---- Light buttons: delayed single tap + brightness sidebar ----
+  # A tap acts only after the double-tap window; a double tap cancels it.
+  - id: light_tap_01
+    mode: restart
+    then:
+      - delay: ${double_tap_ms}ms
+      - homeassistant.service:
+          service: light.toggle
+          data:
+            entity_id: ${light_entity_01}
+  - id: light_tap_02
+    mode: restart
+    then:
+      - delay: ${double_tap_ms}ms
+      - homeassistant.service:
+          service: light.toggle
+          data:
+            entity_id: ${light_entity_02}
+  - id: light_tap_03
+    mode: restart
+    then:
+      - delay: ${double_tap_ms}ms
+      - homeassistant.service:
+          service: light.toggle
+          data:
+            entity_id: ${light_entity_03}
+  - id: light_tap_04
+    mode: restart
+    then:
+      - delay: ${double_tap_ms}ms
+      - homeassistant.service:
+          service: light.toggle
+          data:
+            entity_id: ${light_entity_04}
+  - id: light_tap_05
+    mode: restart
+    then:
+      - delay: ${double_tap_ms}ms
+      - homeassistant.service:
+          service: light.toggle
+          data:
+            entity_id: ${light_entity_05}
+  - id: light_tap_06
+    mode: restart
+    then:
+      - delay: ${double_tap_ms}ms
+      - homeassistant.service:
+          service: light.toggle
+          data:
+            entity_id: ${light_entity_06}
+  - id: dimmer_open
+    parameters:
+      idx: int
+    then:
+      - lambda: |-
+          id(dim_idx) = 0;
+          if (idx < 1 || idx > 6) return;
+          std::string modes[] = {id(dim_modes_01).state, id(dim_modes_02).state, id(dim_modes_03).state, id(dim_modes_04).state, id(dim_modes_05).state, id(dim_modes_06).state};
+          for (const char *m : {"brightness", "color_temp", "hs", "xy", "rgb", "white"})
+            if (modes[idx - 1].find(m) != std::string::npos) { id(dim_idx) = idx; return; }
+      - if:
+          condition:
+            lambda: 'return id(dim_idx) != 0;'
+          then:
+            - script.execute: dimmer_refresh
+            - lvgl.widget.show: dimmer_overlay
+            - script.execute: dimmer_autoclose
+  - id: dimmer_close
+    then:
+      - script.stop: dimmer_autoclose
+      - lambda: 'id(dim_idx) = 0;'
+      - lvgl.widget.hide: dimmer_overlay
+      - script.execute: cover_menu_close
+      - script.execute: fan_menu_close
+  - id: dimmer_autoclose
+    mode: restart
+    then:
+      - delay: ${dimmer_timeout}
+      - script.execute: dimmer_close
+  - id: dimmer_refresh
+    mode: restart
+    then:
+      - lambda: |-
+          int i = id(dim_idx) - 1;
+          if (i < 0) return;
+          // don't yank the knob while a finger is on it
+          if (lv_obj_has_state(id(dimmer_slider), LV_STATE_PRESSED)) return;
+          const char *names[] = {"${light_name_01}", "${light_name_02}", "${light_name_03}", "${light_name_04}", "${light_name_05}", "${light_name_06}"};
+          bool on[] = {id(dim_on_01).state, id(dim_on_02).state, id(dim_on_03).state, id(dim_on_04).state, id(dim_on_05).state, id(dim_on_06).state};
+          float bri[] = {id(dim_bri_01).state, id(dim_bri_02).state, id(dim_bri_03).state, id(dim_bri_04).state, id(dim_bri_05).state, id(dim_bri_06).state};
+          int pct = 0;
+          if (on[i] && !std::isnan(bri[i])) pct = std::max(1, (int) lroundf(bri[i] / 2.55f));
+          lv_label_set_text(id(dimmer_title), names[i]);
+          lv_slider_set_value(id(dimmer_slider), std::max(pct, 1), LV_ANIM_OFF);
+          char buf[16];
+          if (on[i]) snprintf(buf, sizeof(buf), "%d%%", pct);
+          else snprintf(buf, sizeof(buf), "Off");
+          lv_label_set_text(id(dimmer_value), buf);
+  - id: dimmer_set
+    parameters:
+      pct: int
+    then:
+      - if:
+          condition:
+            lambda: 'return id(dim_idx) >= 1 && id(dim_idx) <= 6;'
+          then:
+            - homeassistant.service:
+                service: light.turn_on
+                data:
+                  entity_id: !lambda |-
+                    static const char *e[] = {"${light_entity_01}", "${light_entity_02}", "${light_entity_03}", "${light_entity_04}", "${light_entity_05}", "${light_entity_06}"};
+                    return std::string(e[id(dim_idx) - 1]);
+                  brightness_pct: !lambda 'return to_string(pct);'
   - id: th_step
     mode: queued
     max_runs: 6
@@ -2734,25 +3727,32 @@ script:
             lv_obj_add_state(id(btn_hvac_fan), LV_STATE_CHECKED);
             lv_obj_set_style_text_color(id(lbl_hvac_fan_icon), lv_color_hex(0xFFFFFF), 0);
           } else {
-            lv_obj_clear_state(id(btn_hvac_fan), LV_STATE_CHECKED);
+            lv_obj_remove_state(id(btn_hvac_fan), LV_STATE_CHECKED);
             lv_obj_set_style_text_color(id(lbl_hvac_fan_icon), lv_color_hex(0x666666), 0);
           }
 
 interval:
+  - interval: ${gear_tick}
+    then:
+      - if:
+          condition:
+            lambda: 'return id(sleep_mode_active);'
+          then:
+            - script.execute: gears_tick
   - interval: 5s
     then:
       - lambda: |-
           // ---- Cellular Backup Indicator ----
           if (!id(router_isp_status).state.empty() && id(router_isp_status).state == "Verizon") {
-            lv_obj_clear_flag(id(lbl_header_cellular), LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(id(lbl_header_cellular), false);
           } else {
-            lv_obj_add_flag(id(lbl_header_cellular), LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(id(lbl_header_cellular), true);
           }
           // ---- Bluetooth presence indicator ----
           if (!id(ble_device_area).state.empty() && id(ble_device_area).state == "${ble_presence_area}") {
-            lv_obj_clear_flag(id(lbl_header_bluetooth), LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(id(lbl_header_bluetooth), false);
           } else {
-            lv_obj_add_flag(id(lbl_header_bluetooth), LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(id(lbl_header_bluetooth), true);
           }
           // ---- Header Current Amps ----
           if (!isnan(id(header_current_amps_sensor).state)) {
@@ -2769,7 +3769,7 @@ interval:
               lv_label_set_text(lbl, "\U000F0335");
               lv_obj_set_style_text_color(lbl, lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(btn, LV_STATE_CHECKED);
+              lv_obj_remove_state(btn, LV_STATE_CHECKED);
               lv_label_set_text(lbl, "\U000F0336");
               lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFFFFF), 0);
             }
@@ -2781,28 +3781,28 @@ interval:
           update_light(id(light_status_05), id(btn_light_05), id(lbl_light_icon_05));
           update_light(id(light_status_06), id(btn_light_06), id(lbl_light_icon_06));
           // ---- Header Status Indicators (Global) ----
-          if (id(light_status_01).state) lv_obj_clear_flag(id(lbl_header_kitchen_light), LV_OBJ_FLAG_HIDDEN);
-          else lv_obj_add_flag(id(lbl_header_kitchen_light), LV_OBJ_FLAG_HIDDEN);
-          if (id(light_status_02).state) lv_obj_clear_flag(id(lbl_header_living_light), LV_OBJ_FLAG_HIDDEN);
-          else lv_obj_add_flag(id(lbl_header_living_light), LV_OBJ_FLAG_HIDDEN);
-          if (id(light_status_03).state) lv_obj_clear_flag(id(lbl_header_dining_light), LV_OBJ_FLAG_HIDDEN);
-          else lv_obj_add_flag(id(lbl_header_dining_light), LV_OBJ_FLAG_HIDDEN);
-          if (id(light_status_04).state) lv_obj_clear_flag(id(lbl_header_office_light), LV_OBJ_FLAG_HIDDEN);
-          else lv_obj_add_flag(id(lbl_header_office_light), LV_OBJ_FLAG_HIDDEN);
-          if (id(light_status_05).state) lv_obj_clear_flag(id(lbl_header_bedroom_light), LV_OBJ_FLAG_HIDDEN);
-          else lv_obj_add_flag(id(lbl_header_bedroom_light), LV_OBJ_FLAG_HIDDEN);
-          if (id(light_status_06).state) lv_obj_clear_flag(id(lbl_header_bathroom_light), LV_OBJ_FLAG_HIDDEN);
-          else lv_obj_add_flag(id(lbl_header_bathroom_light), LV_OBJ_FLAG_HIDDEN);
+          if (id(light_status_01).state) lv_obj_set_hidden(id(lbl_header_kitchen_light), false);
+          else lv_obj_set_hidden(id(lbl_header_kitchen_light), true);
+          if (id(light_status_02).state) lv_obj_set_hidden(id(lbl_header_living_light), false);
+          else lv_obj_set_hidden(id(lbl_header_living_light), true);
+          if (id(light_status_03).state) lv_obj_set_hidden(id(lbl_header_dining_light), false);
+          else lv_obj_set_hidden(id(lbl_header_dining_light), true);
+          if (id(light_status_04).state) lv_obj_set_hidden(id(lbl_header_office_light), false);
+          else lv_obj_set_hidden(id(lbl_header_office_light), true);
+          if (id(light_status_05).state) lv_obj_set_hidden(id(lbl_header_bedroom_light), false);
+          else lv_obj_set_hidden(id(lbl_header_bedroom_light), true);
+          if (id(light_status_06).state) lv_obj_set_hidden(id(lbl_header_bathroom_light), false);
+          else lv_obj_set_hidden(id(lbl_header_bathroom_light), true);
           // ---- HVAC header status ----
           if (id(climate_hvac_action).state == "cooling") {
-            lv_obj_clear_flag(id(lbl_header_hvac_cooling), LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(id(lbl_header_hvac_heating), LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(id(lbl_header_hvac_cooling), false);
+            lv_obj_set_hidden(id(lbl_header_hvac_heating), true);
           } else if (id(climate_hvac_action).state == "heating") {
-            lv_obj_add_flag(id(lbl_header_hvac_cooling), LV_OBJ_FLAG_HIDDEN);
-            lv_obj_clear_flag(id(lbl_header_hvac_heating), LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(id(lbl_header_hvac_cooling), true);
+            lv_obj_set_hidden(id(lbl_header_hvac_heating), false);
           } else {
-            lv_obj_add_flag(id(lbl_header_hvac_cooling), LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(id(lbl_header_hvac_heating), LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(id(lbl_header_hvac_cooling), true);
+            lv_obj_set_hidden(id(lbl_header_hvac_heating), true);
           }
           // ---- Covers / Shades ----
           auto update_cover = [](auto status, auto btn, auto lbl) {
@@ -2811,7 +3811,7 @@ interval:
               lv_label_set_text(lbl, "\U000F1011");
               lv_obj_set_style_text_color(lbl, lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(btn, LV_STATE_CHECKED);
+              lv_obj_remove_state(btn, LV_STATE_CHECKED);
               lv_label_set_text(lbl, "\U000F1A6C");
               lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFFFFF), 0);
             }
@@ -2825,7 +3825,7 @@ interval:
               lv_obj_add_state(btn, LV_STATE_CHECKED);
               lv_obj_set_style_text_color(lbl, lv_color_hex(0xCC9900), 0);
             } else {
-              lv_obj_clear_state(btn, LV_STATE_CHECKED);
+              lv_obj_remove_state(btn, LV_STATE_CHECKED);
               lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFFFFF), 0);
             }
           };
@@ -2920,7 +3920,7 @@ interval:
             lv_obj_add_state(id(btn_auto_02), LV_STATE_CHECKED);
             lv_obj_set_style_text_color(id(lbl_auto_icon_02), lv_color_hex(0xCC9900), 0);
           } else {
-            lv_obj_clear_state(id(btn_auto_02), LV_STATE_CHECKED);
+            lv_obj_remove_state(id(btn_auto_02), LV_STATE_CHECKED);
             lv_obj_set_style_text_color(id(lbl_auto_icon_02), lv_color_hex(0xFFFFFF), 0);
           }
           // ---- Quick Button Updates ----
@@ -2929,7 +3929,7 @@ interval:
             lv_label_set_text(id(lbl_quick_btn_01), "\U000F1011");
             lv_obj_set_style_text_color(id(lbl_quick_btn_01), lv_color_hex(0xFFFFFF), 0);
           } else {
-            lv_obj_clear_state(id(quick_btn_01), LV_STATE_CHECKED);
+            lv_obj_remove_state(id(quick_btn_01), LV_STATE_CHECKED);
             lv_label_set_text(id(lbl_quick_btn_01), "\U000F1A6C");
             lv_obj_set_style_text_color(id(lbl_quick_btn_01), lv_color_hex(0xFFFFFF), 0);
           }
@@ -2938,7 +3938,7 @@ interval:
             lv_label_set_text(id(lbl_quick_btn_02), "\U000F0335");
             lv_obj_set_style_text_color(id(lbl_quick_btn_02), lv_color_hex(0xFFFFFF), 0);
           } else {
-            lv_obj_clear_state(id(quick_btn_02), LV_STATE_CHECKED);
+            lv_obj_remove_state(id(quick_btn_02), LV_STATE_CHECKED);
             lv_label_set_text(id(lbl_quick_btn_02), "\U000F0336");
             lv_obj_set_style_text_color(id(lbl_quick_btn_02), lv_color_hex(0xFFFFFF), 0);
           }
