@@ -1,0 +1,44 @@
+# =================================================================
+# zrated-bedroom.yaml (condensed - local file)
+# =================================================================
+
+packages:
+  remote_package:
+    url: https://github.com/zembrzycki/zrated-scene-controller
+    ref: main
+    files:
+      - zrated-base.yaml
+    refresh: 300s
+
+# Only the substitutions that genuinely vary for this room. Everything
+# else (lights, weather, climate, media player, automations, etc.) uses
+# the shared defaults defined in zrated-base.yaml - no need to repeat
+# them here. ESPHome merges packages first, then applies same-named
+# substitutions from this file on top, so these keys override just
+# the room-specific defaults.
+
+substitutions:
+  # BLE Presence Device
+  ble_presence_area: "Bedroom"
+  # Quick Access Footer Buttons
+  quick_btn_01_entity: "cover.somfy_bedroom"
+  quick_btn_02_entity: "light.bedroom_lamp"
+
+#===============================================================
+esphome:
+  name: zrated-bedroom
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  #domain: ".7p.net"
+  fast_connect: true
+  reboot_timeout: 15min
+
+ota:
+  platform: esphome
+  password: !secret ota_password
+
+api:
+  encryption:
+    key: !secret api_key
