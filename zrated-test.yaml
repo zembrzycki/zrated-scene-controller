@@ -248,6 +248,14 @@ globals:
     type: int
     restore_value: no
     initial_value: '0'
+  - id: cover_idx                  # blind shown in the blind menu (0 = closed)
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: fan_idx                    # fan shown in the fan menu (0 = closed)
+    type: int
+    restore_value: no
+    initial_value: '0'
   - id: th_pending_sp              # setpoint just sent from this panel (NAN = none)
     type: float
     restore_value: no
@@ -357,7 +365,11 @@ button:
       - rtttl.play: ${notification_chime}
       - lambda: |-
           lv_obj_set_hidden(id(dimmer_overlay), true);
+          lv_obj_set_hidden(id(cover_overlay), true);
+          lv_obj_set_hidden(id(fan_overlay), true);
           id(dim_idx) = 0;
+          id(cover_idx) = 0;
+          id(fan_idx) = 0;
           lv_obj_set_hidden(id(alert_overlay), false);
           lv_obj_set_style_opa(id(footer_bar), LV_OPA_50, 0);
       - light.turn_on: display_backlight
@@ -1045,6 +1057,27 @@ text_sensor:
     attribute: isp_active
     internal: true
 sensor:
+  - platform: homeassistant
+    id: fan_pct_01
+    entity_id: ${fan_entity_01}
+    attribute: percentage
+    internal: true
+    on_value:
+      - script.execute: fan_refresh
+  - platform: homeassistant
+    id: fan_pct_02
+    entity_id: ${fan_entity_02}
+    attribute: percentage
+    internal: true
+    on_value:
+      - script.execute: fan_refresh
+  - platform: homeassistant
+    id: fan_pct_03
+    entity_id: ${fan_entity_03}
+    attribute: percentage
+    internal: true
+    on_value:
+      - script.execute: fan_refresh
   - platform: homeassistant
     id: dim_bri_01
     entity_id: ${light_entity_01}
@@ -2181,15 +2214,19 @@ lvgl:
                         text_font: mdi_42
                         align: center
                   on_short_click:
-                    - homeassistant.service:
-                        service: cover.toggle
-                        data:
-                          entity_id: ${cover_entity_01}
-                  on_long_press:
+                    - script.execute: cover_tap_01
+                  on_double_click:
+                    - script.stop: cover_tap_01
                     - homeassistant.service:
                         service: cover.stop_cover
                         data:
                           entity_id: ${cover_entity_01}
+                  on_triple_click:
+                    - script.stop: cover_tap_01
+                  on_long_press:
+                    - script.execute:
+                        id: cover_menu_open
+                        idx: 1
               - button:
                   checkable: true
                   id: btn_cover_02
@@ -2206,15 +2243,19 @@ lvgl:
                         text_font: mdi_42
                         align: center
                   on_short_click:
-                    - homeassistant.service:
-                        service: cover.toggle
-                        data:
-                          entity_id: ${cover_entity_02}
-                  on_long_press:
+                    - script.execute: cover_tap_02
+                  on_double_click:
+                    - script.stop: cover_tap_02
                     - homeassistant.service:
                         service: cover.stop_cover
                         data:
                           entity_id: ${cover_entity_02}
+                  on_triple_click:
+                    - script.stop: cover_tap_02
+                  on_long_press:
+                    - script.execute:
+                        id: cover_menu_open
+                        idx: 2
               - button:
                   checkable: true
                   id: btn_cover_03
@@ -2231,15 +2272,19 @@ lvgl:
                         text_font: mdi_42
                         align: center
                   on_short_click:
-                    - homeassistant.service:
-                        service: cover.toggle
-                        data:
-                          entity_id: ${cover_entity_03}
-                  on_long_press:
+                    - script.execute: cover_tap_03
+                  on_double_click:
+                    - script.stop: cover_tap_03
                     - homeassistant.service:
                         service: cover.stop_cover
                         data:
                           entity_id: ${cover_entity_03}
+                  on_triple_click:
+                    - script.stop: cover_tap_03
+                  on_long_press:
+                    - script.execute:
+                        id: cover_menu_open
+                        idx: 3
               - button:
                   checkable: true
                   id: btn_fan_01
@@ -2260,6 +2305,10 @@ lvgl:
                         service: fan.toggle
                         data:
                           entity_id: ${fan_entity_01}
+                  on_long_press:
+                    - script.execute:
+                        id: fan_menu_open
+                        idx: 1
               - button:
                   checkable: true
                   id: btn_fan_02
@@ -2280,6 +2329,10 @@ lvgl:
                         service: fan.toggle
                         data:
                           entity_id: ${fan_entity_02}
+                  on_long_press:
+                    - script.execute:
+                        id: fan_menu_open
+                        idx: 2
               - button:
                   checkable: true
                   id: btn_fan_03
@@ -2300,6 +2353,10 @@ lvgl:
                         service: fan.toggle
                         data:
                           entity_id: ${fan_entity_03}
+                  on_long_press:
+                    - script.execute:
+                        id: fan_menu_open
+                        idx: 3
         - obj:
             height: 54
     # Lights Page
@@ -2381,17 +2438,16 @@ lvgl:
                     - script.execute: light_tap_01
                   on_double_click:
                     - script.stop: light_tap_01
-                    - script.execute:
-                        id: dimmer_open
-                        idx: 1
-                  on_triple_click:
-                    - script.stop: light_tap_01
-                  on_long_press:
-                    - script.stop: light_tap_01
                     - homeassistant.service:
                         service: light.toggle
                         data:
                           entity_id: ${light_group_01}
+                  on_triple_click:
+                    - script.stop: light_tap_01
+                  on_long_press:
+                    - script.execute:
+                        id: dimmer_open
+                        idx: 1
               - button:
                   checkable: true
                   id: btn_light_02
@@ -2411,17 +2467,16 @@ lvgl:
                     - script.execute: light_tap_02
                   on_double_click:
                     - script.stop: light_tap_02
-                    - script.execute:
-                        id: dimmer_open
-                        idx: 2
-                  on_triple_click:
-                    - script.stop: light_tap_02
-                  on_long_press:
-                    - script.stop: light_tap_02
                     - homeassistant.service:
                         service: light.toggle
                         data:
                           entity_id: ${light_group_02}
+                  on_triple_click:
+                    - script.stop: light_tap_02
+                  on_long_press:
+                    - script.execute:
+                        id: dimmer_open
+                        idx: 2
               - button:
                   checkable: true
                   id: btn_light_03
@@ -2441,17 +2496,16 @@ lvgl:
                     - script.execute: light_tap_03
                   on_double_click:
                     - script.stop: light_tap_03
-                    - script.execute:
-                        id: dimmer_open
-                        idx: 3
-                  on_triple_click:
-                    - script.stop: light_tap_03
-                  on_long_press:
-                    - script.stop: light_tap_03
                     - homeassistant.service:
                         service: light.toggle
                         data:
                           entity_id: ${light_group_03}
+                  on_triple_click:
+                    - script.stop: light_tap_03
+                  on_long_press:
+                    - script.execute:
+                        id: dimmer_open
+                        idx: 3
               - button:
                   checkable: true
                   id: btn_light_04
@@ -2471,17 +2525,16 @@ lvgl:
                     - script.execute: light_tap_04
                   on_double_click:
                     - script.stop: light_tap_04
-                    - script.execute:
-                        id: dimmer_open
-                        idx: 4
-                  on_triple_click:
-                    - script.stop: light_tap_04
-                  on_long_press:
-                    - script.stop: light_tap_04
                     - homeassistant.service:
                         service: light.toggle
                         data:
                           entity_id: ${light_group_04}
+                  on_triple_click:
+                    - script.stop: light_tap_04
+                  on_long_press:
+                    - script.execute:
+                        id: dimmer_open
+                        idx: 4
               - button:
                   checkable: true
                   id: btn_light_05
@@ -2501,17 +2554,16 @@ lvgl:
                     - script.execute: light_tap_05
                   on_double_click:
                     - script.stop: light_tap_05
-                    - script.execute:
-                        id: dimmer_open
-                        idx: 5
-                  on_triple_click:
-                    - script.stop: light_tap_05
-                  on_long_press:
-                    - script.stop: light_tap_05
                     - homeassistant.service:
                         service: light.toggle
                         data:
                           entity_id: ${light_group_05}
+                  on_triple_click:
+                    - script.stop: light_tap_05
+                  on_long_press:
+                    - script.execute:
+                        id: dimmer_open
+                        idx: 5
               - button:
                   checkable: true
                   id: btn_light_06
@@ -2531,17 +2583,16 @@ lvgl:
                     - script.execute: light_tap_06
                   on_double_click:
                     - script.stop: light_tap_06
-                    - script.execute:
-                        id: dimmer_open
-                        idx: 6
-                  on_triple_click:
-                    - script.stop: light_tap_06
-                  on_long_press:
-                    - script.stop: light_tap_06
                     - homeassistant.service:
                         service: light.toggle
                         data:
                           entity_id: ${light_group_06}
+                  on_triple_click:
+                    - script.stop: light_tap_06
+                  on_long_press:
+                    - script.execute:
+                        id: dimmer_open
+                        idx: 6
         - obj:
             height: 54
   top_layer:
@@ -2922,6 +2973,191 @@ lvgl:
                             id: dimmer_set
                             pct: !lambda 'return lv_slider_get_value(id(dimmer_slider));'
                         - script.execute: dimmer_autoclose
+      # ===== Blind and fan edge menus (hold the button) =====
+      - obj:
+          id: cover_overlay
+          x: 0
+          y: 0
+          width: 100%
+          height: 100%
+          bg_color: 0x000000
+          bg_opa: 40%
+          radius: 0
+          border_width: 0
+          pad_all: 0
+          hidden: true
+          clickable: true
+          scrollable: false
+          on_short_click:
+            - script.execute: cover_menu_close
+          widgets:
+            - obj:
+                align: right_mid
+                width: 170
+                height: 100%
+                bg_color: 0x1A1A1A
+                bg_opa: COVER
+                radius: 0
+                border_color: 0x666666
+                border_width: 2
+                border_side: LEFT
+                pad_all: 0
+                clickable: true
+                scrollable: false
+                widgets:
+                  - label:
+                      id: cover_title
+                      text: "--"
+                      text_font: roboto24
+                      text_color: 0xCCCCCC
+                      text_align: CENTER
+                      long_mode: DOT
+                      width: 150
+                      align: top_mid
+                      y: 16
+                  - button:
+                      id: cover_btn_open
+                      align: top_mid
+                      y: 70
+                      width: 140
+                      height: 95
+                      radius: 12
+                      bg_color: 0x333333
+                      on_short_click:
+                        - script.execute:
+                            id: cover_cmd
+                            cmd: 0
+                      widgets:
+                        - label:
+                            text: "Open"
+                            text_font: roboto24
+                            align: center
+                  - button:
+                      id: cover_btn_stop
+                      align: top_mid
+                      y: 180
+                      width: 140
+                      height: 95
+                      radius: 12
+                      bg_color: 0x333333
+                      on_short_click:
+                        - script.execute:
+                            id: cover_cmd
+                            cmd: 1
+                      widgets:
+                        - label:
+                            text: "Stop"
+                            text_font: roboto24
+                            align: center
+                  - button:
+                      id: cover_btn_close
+                      align: top_mid
+                      y: 290
+                      width: 140
+                      height: 95
+                      radius: 12
+                      bg_color: 0x333333
+                      on_short_click:
+                        - script.execute:
+                            id: cover_cmd
+                            cmd: 2
+                      widgets:
+                        - label:
+                            text: "Close"
+                            text_font: roboto24
+                            align: center
+      - obj:
+          id: fan_overlay
+          x: 0
+          y: 0
+          width: 100%
+          height: 100%
+          bg_color: 0x000000
+          bg_opa: 40%
+          radius: 0
+          border_width: 0
+          pad_all: 0
+          hidden: true
+          clickable: true
+          scrollable: false
+          on_short_click:
+            - script.execute: fan_menu_close
+          widgets:
+            - obj:
+                align: right_mid
+                width: 170
+                height: 100%
+                bg_color: 0x1A1A1A
+                bg_opa: COVER
+                radius: 0
+                border_color: 0x666666
+                border_width: 2
+                border_side: LEFT
+                pad_all: 0
+                clickable: true
+                scrollable: false
+                widgets:
+                  - label:
+                      id: fan_title
+                      text: "--"
+                      text_font: roboto24
+                      text_color: 0xCCCCCC
+                      text_align: CENTER
+                      long_mode: DOT
+                      width: 150
+                      align: top_mid
+                      y: 16
+                  - button:
+                      id: fan_btn_high
+                      align: top_mid
+                      y: 70
+                      width: 140
+                      height: 95
+                      radius: 12
+                      bg_color: 0x333333
+                      on_short_click:
+                        - script.execute:
+                            id: fan_cmd
+                            pct: 100
+                      widgets:
+                        - label:
+                            text: "High"
+                            text_font: roboto24
+                            align: center
+                  - button:
+                      id: fan_btn_med
+                      align: top_mid
+                      y: 180
+                      width: 140
+                      height: 95
+                      radius: 12
+                      bg_color: 0x333333
+                      on_short_click:
+                        - script.execute:
+                            id: fan_cmd
+                            pct: 66
+                      widgets:
+                        - label:
+                            text: "Medium"
+                            text_font: roboto24
+                            align: center
+                  - button:
+                      id: fan_btn_low
+                      align: top_mid
+                      y: 290
+                      width: 140
+                      height: 95
+                      radius: 12
+                      bg_color: 0x333333
+                      on_short_click:
+                        - script.execute:
+                            id: fan_cmd
+                            pct: 33
+                      widgets:
+                        - label:
+                            text: "Low"
+                            text_font: roboto24
+                            align: center
       # Boot Screen (MUST BE LAST)
       - obj:
           id: boot_screen
@@ -3071,6 +3307,134 @@ script:
           auto deg10 = [&](float r) { int d = (int) lroundf(r * 1800.0f / PI_F) % 3600; return d < 0 ? d + 3600 : d; };
           lv_image_set_rotation(id(gear_a), deg10(a));
           lv_image_set_rotation(id(gear_b), deg10(b));
+  - id: cover_tap_01
+    mode: restart
+    then:
+      - delay: ${double_tap_ms}ms
+      - homeassistant.service:
+          service: cover.toggle
+          data:
+            entity_id: ${cover_entity_01}
+  - id: cover_tap_02
+    mode: restart
+    then:
+      - delay: ${double_tap_ms}ms
+      - homeassistant.service:
+          service: cover.toggle
+          data:
+            entity_id: ${cover_entity_02}
+  - id: cover_tap_03
+    mode: restart
+    then:
+      - delay: ${double_tap_ms}ms
+      - homeassistant.service:
+          service: cover.toggle
+          data:
+            entity_id: ${cover_entity_03}
+  - id: cover_menu_open
+    parameters:
+      idx: int
+    then:
+      - lambda: |-
+          id(cover_idx) = idx;
+          const char *names[] = {"${cover_name_01}", "${cover_name_02}", "${cover_name_03}"};
+          if (idx >= 1 && idx <= 3) lv_label_set_text(id(cover_title), names[idx - 1]);
+      - lvgl.widget.show: cover_overlay
+      - script.execute: cover_autoclose
+  - id: cover_menu_close
+    then:
+      - script.stop: cover_autoclose
+      - lambda: 'id(cover_idx) = 0;'
+      - lvgl.widget.hide: cover_overlay
+  - id: cover_autoclose
+    mode: restart
+    then:
+      - delay: ${dimmer_timeout}
+      - script.execute: cover_menu_close
+  - id: cover_cmd
+    parameters:
+      cmd: int
+    then:
+      - script.execute: cover_autoclose
+      - if:
+          condition:
+            lambda: 'return id(cover_idx) >= 1 && id(cover_idx) <= 3 && cmd == 0;'
+          then:
+            - homeassistant.service:
+                service: cover.open_cover
+                data:
+                  entity_id: !lambda |-
+                    static const char *e[] = {"${cover_entity_01}", "${cover_entity_02}", "${cover_entity_03}"};
+                    return std::string(e[id(cover_idx) - 1]);
+      - if:
+          condition:
+            lambda: 'return id(cover_idx) >= 1 && id(cover_idx) <= 3 && cmd == 1;'
+          then:
+            - homeassistant.service:
+                service: cover.stop_cover
+                data:
+                  entity_id: !lambda |-
+                    static const char *e[] = {"${cover_entity_01}", "${cover_entity_02}", "${cover_entity_03}"};
+                    return std::string(e[id(cover_idx) - 1]);
+      - if:
+          condition:
+            lambda: 'return id(cover_idx) >= 1 && id(cover_idx) <= 3 && cmd == 2;'
+          then:
+            - homeassistant.service:
+                service: cover.close_cover
+                data:
+                  entity_id: !lambda |-
+                    static const char *e[] = {"${cover_entity_01}", "${cover_entity_02}", "${cover_entity_03}"};
+                    return std::string(e[id(cover_idx) - 1]);
+  - id: fan_menu_open
+    parameters:
+      idx: int
+    then:
+      - lambda: |-
+          id(fan_idx) = idx;
+          const char *names[] = {"${fan_name_01}", "${fan_name_02}", "${fan_name_03}"};
+          if (idx >= 1 && idx <= 3) lv_label_set_text(id(fan_title), names[idx - 1]);
+      - script.execute: fan_refresh
+      - lvgl.widget.show: fan_overlay
+      - script.execute: fan_autoclose
+  - id: fan_menu_close
+    then:
+      - script.stop: fan_autoclose
+      - lambda: 'id(fan_idx) = 0;'
+      - lvgl.widget.hide: fan_overlay
+  - id: fan_autoclose
+    mode: restart
+    then:
+      - delay: ${dimmer_timeout}
+      - script.execute: fan_menu_close
+  - id: fan_refresh
+    mode: restart
+    then:
+      - lambda: |-
+          int i = id(fan_idx) - 1;
+          if (i < 0 || i > 2) return;
+          float pcts[] = {id(fan_pct_01).state, id(fan_pct_02).state, id(fan_pct_03).state};
+          float p = std::isnan(pcts[i]) ? 0.0f : pcts[i];
+          lv_color_t on = lv_color_hex(0xCC9900), off = lv_color_hex(0x333333);
+          lv_obj_set_style_bg_color(id(fan_btn_low), (p > 0 && p <= 34) ? on : off, 0);
+          lv_obj_set_style_bg_color(id(fan_btn_med), (p > 34 && p <= 67) ? on : off, 0);
+          lv_obj_set_style_bg_color(id(fan_btn_high), (p > 67) ? on : off, 0);
+  - id: fan_cmd
+    parameters:
+      pct: int
+    then:
+      - script.execute: fan_autoclose
+      - if:
+          condition:
+            lambda: 'return id(fan_idx) >= 1 && id(fan_idx) <= 3;'
+          then:
+            - homeassistant.service:
+                service: fan.set_percentage
+                data:
+                  entity_id: !lambda |-
+                    static const char *e[] = {"${fan_entity_01}", "${fan_entity_02}", "${fan_entity_03}"};
+                    return std::string(e[id(fan_idx) - 1]);
+                  percentage: !lambda 'return to_string(pct);'
   # ---- Light buttons: delayed single tap + brightness sidebar ----
   # A tap acts only after the double-tap window; a double tap cancels it.
   - id: light_tap_01
@@ -3143,6 +3507,8 @@ script:
       - script.stop: dimmer_autoclose
       - lambda: 'id(dim_idx) = 0;'
       - lvgl.widget.hide: dimmer_overlay
+      - script.execute: cover_menu_close
+      - script.execute: fan_menu_close
   - id: dimmer_autoclose
     mode: restart
     then:
