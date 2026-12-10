@@ -3137,9 +3137,9 @@ lvgl:
                   - button:
                       id: fan_btn_high
                       align: top_mid
-                      y: 70
+                      y: 58
                       width: 140
-                      height: 95
+                      height: 82
                       radius: 12
                       bg_color: 0x333333
                       on_short_click:
@@ -3154,9 +3154,9 @@ lvgl:
                   - button:
                       id: fan_btn_med
                       align: top_mid
-                      y: 180
+                      y: 152
                       width: 140
-                      height: 95
+                      height: 82
                       radius: 12
                       bg_color: 0x333333
                       on_short_click:
@@ -3171,9 +3171,9 @@ lvgl:
                   - button:
                       id: fan_btn_low
                       align: top_mid
-                      y: 290
+                      y: 246
                       width: 140
-                      height: 95
+                      height: 82
                       radius: 12
                       bg_color: 0x333333
                       on_short_click:
@@ -3183,6 +3183,23 @@ lvgl:
                       widgets:
                         - label:
                             text: "Low"
+                            text_font: roboto24
+                            align: center
+                  - button:
+                      id: fan_btn_off
+                      align: top_mid
+                      y: 340
+                      width: 140
+                      height: 82
+                      radius: 12
+                      bg_color: 0x333333
+                      on_short_click:
+                        - script.execute:
+                            id: fan_cmd
+                            pct: 0
+                      widgets:
+                        - label:
+                            text: "Off"
                             text_font: roboto24
                             align: center
       # Boot Screen (MUST BE LAST)
@@ -3446,6 +3463,7 @@ script:
           lv_obj_set_style_bg_color(id(fan_btn_low), (p > 0 && p <= 34) ? on : off, 0);
           lv_obj_set_style_bg_color(id(fan_btn_med), (p > 34 && p <= 67) ? on : off, 0);
           lv_obj_set_style_bg_color(id(fan_btn_high), (p > 67) ? on : off, 0);
+          lv_obj_set_style_bg_color(id(fan_btn_off), (p <= 0) ? lv_color_hex(0x666666) : off, 0);
   - id: fan_cmd
     parameters:
       pct: int
@@ -3453,7 +3471,17 @@ script:
       - script.execute: fan_autoclose
       - if:
           condition:
-            lambda: 'return id(fan_idx) >= 1 && id(fan_idx) <= 3;'
+            lambda: 'return id(fan_idx) >= 1 && id(fan_idx) <= 3 && pct == 0;'
+          then:
+            - homeassistant.service:
+                service: fan.turn_off
+                data:
+                  entity_id: !lambda |-
+                    static const char *e[] = {"${fan_entity_01}", "${fan_entity_02}", "${fan_entity_03}"};
+                    return std::string(e[id(fan_idx) - 1]);
+      - if:
+          condition:
+            lambda: 'return id(fan_idx) >= 1 && id(fan_idx) <= 3 && pct > 0;'
           then:
             - homeassistant.service:
                 service: fan.set_percentage
