@@ -172,6 +172,33 @@ esp32:
   flash_size: 8MB
 logger:
   level: WARN
+api:
+  on_client_connected:
+    - if:
+        condition:
+          lambda: 'return (0 == client_info.find("Home Assistant "));'
+        then:
+          - lvgl.widget.show: lbl_hastatus
+  on_client_disconnected:
+    - if:
+        condition:
+          lambda: 'return (0 == client_info.find("Home Assistant "));'
+        then:
+          - lvgl.widget.hide: lbl_hastatus
+  services:
+    - service: notification_show
+      then:
+        - lambda: |-
+            lv_obj_set_hidden(id(dimmer_overlay), true);
+            lv_obj_set_hidden(id(cover_overlay), true);
+            lv_obj_set_hidden(id(fan_overlay), true);
+            id(dim_idx) = 0;
+            id(cover_idx) = 0;
+            id(fan_idx) = 0;
+            lv_obj_set_hidden(id(alert_overlay), false);
+            lv_obj_set_style_opa(id(footer_bar), LV_OPA_50, 0);
+        - light.turn_on: display_backlight
+        - lvgl.resume:
 safe_mode:
   boot_is_good_after: 120s
   num_attempts: 3
