@@ -555,7 +555,11 @@ font:
       "\U000F040E", # play/pause
       "\U000F075D", # vol +
       "\U000F075E", # vol -
+      "\U000F1472", # fan-speed-1
       "\U000F1473", # fan-speed-2
+      "\U000F1474", # fan-speed-3
+      "\U000F081D", # fan-off
+      "\U000F04DB", # stop
       "\U000F1797", # ceiling-fan
       "\U000F070D", # robot-vacuum
       "\U000F0469", # router-wireless
@@ -823,6 +827,24 @@ binary_sensor:
     internal: true
 # ---- Text Sensors ----
 text_sensor:
+  - platform: homeassistant
+    id: cover_state_01
+    entity_id: ${cover_entity_01}
+    internal: true
+    on_value:
+      - script.execute: cover_refresh
+  - platform: homeassistant
+    id: cover_state_02
+    entity_id: ${cover_entity_02}
+    internal: true
+    on_value:
+      - script.execute: cover_refresh
+  - platform: homeassistant
+    id: cover_state_03
+    entity_id: ${cover_entity_03}
+    internal: true
+    on_value:
+      - script.execute: cover_refresh
   - platform: homeassistant
     id: dim_modes_01
     entity_id: ${light_entity_01}
@@ -3048,16 +3070,16 @@ lvgl:
                       y: 70
                       width: 140
                       height: 95
-                      radius: 12
-                      bg_color: 0x333333
                       on_short_click:
                         - script.execute:
                             id: cover_cmd
                             cmd: 0
                       widgets:
                         - label:
-                            text: "Open"
-                            text_font: roboto24
+                            id: cover_ico_open
+                            text: "\U000F1011"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
                             align: center
                   - button:
                       id: cover_btn_stop
@@ -3065,16 +3087,16 @@ lvgl:
                       y: 180
                       width: 140
                       height: 95
-                      radius: 12
-                      bg_color: 0x333333
                       on_short_click:
                         - script.execute:
                             id: cover_cmd
                             cmd: 1
                       widgets:
                         - label:
-                            text: "Stop"
-                            text_font: roboto24
+                            id: cover_ico_stop
+                            text: "\U000F04DB"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
                             align: center
                   - button:
                       id: cover_btn_close
@@ -3082,16 +3104,16 @@ lvgl:
                       y: 290
                       width: 140
                       height: 95
-                      radius: 12
-                      bg_color: 0x333333
                       on_short_click:
                         - script.execute:
                             id: cover_cmd
                             cmd: 2
                       widgets:
                         - label:
-                            text: "Close"
-                            text_font: roboto24
+                            id: cover_ico_close
+                            text: "\U000F1A6C"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
                             align: center
       - obj:
           id: fan_overlay
@@ -3140,16 +3162,16 @@ lvgl:
                       y: 58
                       width: 140
                       height: 82
-                      radius: 12
-                      bg_color: 0x333333
                       on_short_click:
                         - script.execute:
                             id: fan_cmd
                             pct: 100
                       widgets:
                         - label:
-                            text: "High"
-                            text_font: roboto24
+                            id: fan_ico_high
+                            text: "\U000F1474"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
                             align: center
                   - button:
                       id: fan_btn_med
@@ -3157,16 +3179,16 @@ lvgl:
                       y: 152
                       width: 140
                       height: 82
-                      radius: 12
-                      bg_color: 0x333333
                       on_short_click:
                         - script.execute:
                             id: fan_cmd
                             pct: 66
                       widgets:
                         - label:
-                            text: "Medium"
-                            text_font: roboto24
+                            id: fan_ico_med
+                            text: "\U000F1473"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
                             align: center
                   - button:
                       id: fan_btn_low
@@ -3174,16 +3196,16 @@ lvgl:
                       y: 246
                       width: 140
                       height: 82
-                      radius: 12
-                      bg_color: 0x333333
                       on_short_click:
                         - script.execute:
                             id: fan_cmd
                             pct: 33
                       widgets:
                         - label:
-                            text: "Low"
-                            text_font: roboto24
+                            id: fan_ico_low
+                            text: "\U000F1472"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
                             align: center
                   - button:
                       id: fan_btn_off
@@ -3191,16 +3213,16 @@ lvgl:
                       y: 340
                       width: 140
                       height: 82
-                      radius: 12
-                      bg_color: 0x333333
                       on_short_click:
                         - script.execute:
                             id: fan_cmd
                             pct: 0
                       widgets:
                         - label:
-                            text: "Off"
-                            text_font: roboto24
+                            id: fan_ico_off
+                            text: "\U000F081D"
+                            text_font: mdi_42
+                            text_color: 0xFFFFFF
                             align: center
       # Boot Screen (MUST BE LAST)
       - obj:
@@ -3383,8 +3405,20 @@ script:
           id(cover_idx) = idx;
           const char *names[] = {"${cover_name_01}", "${cover_name_02}", "${cover_name_03}"};
           if (idx >= 1 && idx <= 3) lv_label_set_text(id(cover_title), names[idx - 1]);
+      - script.execute: cover_refresh
       - lvgl.widget.show: cover_overlay
       - script.execute: cover_autoclose
+  - id: cover_refresh
+    mode: restart
+    then:
+      - lambda: |-
+          int i = id(cover_idx) - 1;
+          if (i < 0 || i > 2) return;
+          std::string st[] = {id(cover_state_01).state, id(cover_state_02).state, id(cover_state_03).state};
+          lv_color_t on = lv_color_hex(0xCC9900), off = lv_color_hex(0xFFFFFF);
+          lv_obj_set_style_text_color(id(cover_ico_open), (st[i] == "open" || st[i] == "opening") ? on : off, 0);
+          lv_obj_set_style_text_color(id(cover_ico_close), (st[i] == "closed" || st[i] == "closing") ? on : off, 0);
+          lv_obj_set_style_text_color(id(cover_ico_stop), off, 0);
   - id: cover_menu_close
     then:
       - script.stop: cover_autoclose
@@ -3459,11 +3493,11 @@ script:
           if (i < 0 || i > 2) return;
           float pcts[] = {id(fan_pct_01).state, id(fan_pct_02).state, id(fan_pct_03).state};
           float p = std::isnan(pcts[i]) ? 0.0f : pcts[i];
-          lv_color_t on = lv_color_hex(0xCC9900), off = lv_color_hex(0x333333);
-          lv_obj_set_style_bg_color(id(fan_btn_low), (p > 0 && p <= 34) ? on : off, 0);
-          lv_obj_set_style_bg_color(id(fan_btn_med), (p > 34 && p <= 67) ? on : off, 0);
-          lv_obj_set_style_bg_color(id(fan_btn_high), (p > 67) ? on : off, 0);
-          lv_obj_set_style_bg_color(id(fan_btn_off), (p <= 0) ? lv_color_hex(0x666666) : off, 0);
+          lv_color_t on = lv_color_hex(0xCC9900), off = lv_color_hex(0xFFFFFF);
+          lv_obj_set_style_text_color(id(fan_ico_low), (p > 0 && p <= 34) ? on : off, 0);
+          lv_obj_set_style_text_color(id(fan_ico_med), (p > 34 && p <= 67) ? on : off, 0);
+          lv_obj_set_style_text_color(id(fan_ico_high), (p > 67) ? on : off, 0);
+          lv_obj_set_style_text_color(id(fan_ico_off), (p <= 0) ? on : off, 0);
   - id: fan_cmd
     parameters:
       pct: int
