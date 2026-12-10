@@ -238,3 +238,6 @@ This project is provided as-is for personal use. Feel free to modify and adapt i
 
 - [Media Album Art Converter](https://github.com/zembrzycki/convert-media-album-art): Home Assistant integration for album art conversion
 - [LCD Desk Stand](https://github.com/zembrzycki/waveshare-scene-controller): 3D printable desk stand and enclosure
+
+  <img width="4032" height="3024" alt="enclosure" src="https://github.com/user-attachments/assets/611c3bbe-2180-42da-aa78-ea5633262ca3" />
+
