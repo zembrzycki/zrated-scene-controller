@@ -4,7 +4,7 @@ An ESPHome configuration for the Waveshare ESP32-S3-Touch-LCD-4.3B (800x480 touc
 
 The configuration is split in two. One shared file, `zrated-base.yaml`, holds everything. Each panel has a small local YAML that pulls the base from this repo and overrides only what differs in that room.
 
-<img width="1092" height="1106" alt="contact-sheet" src="https://github.com/user-attachments/assets/ac4e7fe1-fa0b-4cac-847c-3236089c70ac" />
+<img width="720" alt="Screen overview" src="https://github.com/user-attachments/assets/ac4e7fe1-fa0b-4cac-847c-3236089c70ac" />
 
 *Layout mockups with sample data. The sleep screen palette and gear positions change every time it appears.*
 
@@ -47,11 +47,9 @@ Brightness control needs a jumper wire from the test pad marked `BL` to a free d
 
 - [ESP32-S3-Touch-LCD-4.3B schematic](https://github.com/user-attachments/files/24413545/ESP32-S3-Touch-LCD-4.3B-Sch.pdf)
 
-<img width="538" height="336" alt="lcd-backlight" src="https://github.com/user-attachments/assets/5b1ddaae-8eb4-4512-986b-983699565fa4" />
+<img width="538" alt="Backlight test pad location" src="https://github.com/user-attachments/assets/5b1ddaae-8eb4-4512-986b-983699565fa4" />
 
-<img width="4032" height="3024" alt="board-mod" src="https://github.com/user-attachments/assets/97e4fd40-a0d3-4c3c-ba24-c402adeecbfd" />
-
-
+<img width="640" alt="Jumper wire from the BL pad to GPIO44" src="https://github.com/user-attachments/assets/97e4fd40-a0d3-4c3c-ba24-c402adeecbfd" />
 
 ### Encoder and speaker wiring (SD card header)
 
@@ -75,16 +73,14 @@ The piezo needs a real PWM-capable pin, which is why the encoder button moved to
 | File | Purpose |
 |---|---|
 | `zrated-base.yaml` | Shared configuration for every panel. Pulled in by each panel's local YAML. |
-| `zrated-office.yaml` | Example local file for one panel: only the room-specific overrides. |
-| `zrated-full.yaml`, `zrated-no-encoder.yaml` | Older standalone configurations that do not use the base file. They have not been updated with the newer features and are kept for reference. |
+| `rated-local.yaml` | Example local file for one panel (a condensed bedroom panel): only the room-specific overrides. |
 | `logo.bmp`, `blank_album.bmp` | Boot logo and default album art (200x200 BMP). Copy both into `custom/`. |
-| `docs/contact-sheet.png` | The screen overview above. |
 
 Your ESPHome folder needs:
 
 ```
 esphome/
-├── zrated-office.yaml                # your local file for this panel
+├── zrated-office.yaml                # your local file for this panel (see rated-local.yaml)
 ├── secrets.yaml
 └── custom/
     ├── logo.bmp
@@ -232,12 +228,10 @@ Album art works with the [Media Album Art Converter](https://github.com/zembrzyc
 
 ## License
 
-This project is provided as-is for personal use. Feel free to modify and adapt it to your needs.
+Provided as-is for personal use. Modify and adapt it as you like.
 
 ## Related projects
 
 - [Media Album Art Converter](https://github.com/zembrzycki/convert-media-album-art): Home Assistant integration for album art conversion
 - [LCD Desk Stand](https://github.com/zembrzycki/waveshare-scene-controller): 3D printable desk stand and enclosure
-
-  <img width="4032" height="3024" alt="enclosure" src="https://github.com/user-attachments/assets/611c3bbe-2180-42da-aa78-ea5633262ca3" />
-
+- [Z-Rated CrowPanel](https://github.com/zembrzycki/crowpanel): the same dashboard on a 7" ESP32-P4 panel
