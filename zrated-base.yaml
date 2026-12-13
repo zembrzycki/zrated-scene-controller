@@ -14,8 +14,14 @@
 # substitutions defined here.
 #
 # Do NOT put any !secret lookups in this file - ESPHome does not
-# support secrets inside remote/git packages. wifi:, api:, and ota:
-# stay in each device's local YAML.
+# support secrets inside remote/git packages. wifi:, ota:, and the api:
+# encryption key stay in each device's local YAML. The api: event hooks
+# (HA connected indicator, notification_show service) live here.
+#
+# Touch interaction (see README): lights - tap main light, double tap
+# whole room, hold brightness sidebar; shades - tap toggle, double tap
+# stop, hold Open/Stop/Close menu; fans - tap toggle, hold speed menu.
+# Written for LVGL 9.6 (per-flag setters such as lv_obj_set_hidden).
 #
 # ESPHome 2026.9 compatibility changes:
 #   - image: now uses platform list form (platform: file / online_image).

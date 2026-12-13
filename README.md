@@ -4,7 +4,7 @@ An ESPHome configuration for the Waveshare ESP32-S3-Touch-LCD-4.3B (800x480 touc
 
 The configuration is split in two. One shared file, `zrated-base.yaml`, holds everything. Each panel has a small local YAML that pulls the base from this repo and overrides only what differs in that room.
 
-<img width="720" alt="Screen overview" src="https://github.com/user-attachments/assets/ac4e7fe1-fa0b-4cac-847c-3236089c70ac" />
+![Screen contact sheet](docs/contact-sheet.png)
 
 *Layout mockups with sample data. The sleep screen palette and gear positions change every time it appears.*
 
@@ -75,6 +75,7 @@ The piezo needs a real PWM-capable pin, which is why the encoder button moved to
 | `zrated-base.yaml` | Shared configuration for every panel. Pulled in by each panel's local YAML. |
 | `rated-local.yaml` | Example local file for one panel (a condensed bedroom panel): only the room-specific overrides. |
 | `logo.bmp`, `blank_album.bmp` | Boot logo and default album art (200x200 BMP). Copy both into `custom/`. |
+| `docs/contact-sheet.png` | The screen overview shown at the top of this README. |
 
 Your ESPHome folder needs:
 
